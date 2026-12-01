@@ -13,6 +13,7 @@ PATH both system search path
 SSL_CERT_FILE both system CA bundle path, read by the script executor
 SSL_CERT_DIR both system CA directory, read by the script executor
 TAR_BIN both test hook; the image ships tar on PATH
+ISOLATION_REAL_KEYCLOAK both test only; runs the isolation harness against a real Keycloak
 GG_DEPLOYMENT_ID both generated inside the portal-web Dockerfile build stage
 NEXT_PUBLIC_GG_DEPLOYMENT_ID both generated inside the portal-web Dockerfile build stage
 REQUIRED_COMPOSE_REV both baked into each image by its Dockerfile
@@ -40,6 +41,7 @@ BFF_TIMING both development timing log
 ITEMS_LIST_TIMING both development timing log
 GRATIS_UX_FIXTURE both development page, always off in production
 BACKUP_PGDUMP_DOCKER_CONTAINER both development: runs pg_dump through docker exec from a host checkout
+BACKUP_PG_DATA_DIR both host installs only: in Compose the database files are in another container
 COOKIE_SECURE both development override; NODE_ENV=production already sets Secure
 OIDC_ISSUER both portal-info derives it from KEYCLOAK_URL and KEYCLOAK_REALM
 PORTAL_API_BASE_URL both portal-info derives it from the request
@@ -52,6 +54,11 @@ AGGREGATE_CACHE_TTL_MS both tuning knob with a code default
 AGGREGATE_MAX_CONCURRENT both tuning knob with a code default
 AGGREGATE_MAX_QUEUED both tuning knob with a code default
 AUTH_USER_CACHE_TTL_MS both tuning knob with a code default
+JOB_QUEUE_MAX_PER_ORG both tuning knob with a code default (200 waiting jobs per org per queue, many-org mode only)
+FEED_REFRESH_ENABLED both switch with a code default (on); set to false only to stop the layer feed scheduler
+FEED_REFRESH_MAX_BYTES both tuning knob with a code default (64 MiB per feed response)
+FEED_REFRESH_MAX_PER_ORG both tuning knob with a code default (25 feeds per org, many-org mode only)
+FEED_REFRESH_CONCURRENCY both tuning knob with a code default (2 feeds refreshing at once)
 LAYER_SCHEMA_CACHE_TTL_MS both tuning knob with a code default
 TILE_CACHE_COMPUTE_TIMEOUT_MS both tuning knob with a code default
 TILE_CACHE_MAX_BYTES both tuning knob with a code default
@@ -157,3 +164,33 @@ GG_STATUS_FILE prod status page progress file; only the NAS stack has the status
 # which is what these mean when unset.
 GRATIS_TENANCY nas hosted service only; a NAS install is single-org
 GRATIS_TENANCY_STRICT nas debug aid for multi mode, which a NAS install never runs
+GRATIS_TENANCY_TRACE both test aid; records where a query ran with no organization, read by the isolation suites
+ISOLATION_LOCK both test only; ISOLATION_LOCK=0 runs the isolation suite as the table owner
+SYSTEM_DATABASE_URL nas hosted service only; a NAS install uses DATABASE_URL for everything
+MIGRATE_DATABASE_URL nas hosted service only; a NAS install has one login, the table owner
+DB_SYSTEM_POOL_MAX nas hosted service only; a NAS install has no system pool
+OPERATOR_API_TOKEN_SHA256 both portal-api only (prod compose); worker and script runner run tenant code and must not hold it; a NAS install has no operator interface
+CLOUD_BASE_DOMAIN nas hosted service only; a NAS install has one address
+KEYCLOAK_WEB_CLIENT_ID nas hosted service only; read when registering an organization address
+KEYCLOAK_PROVISIONER_CLIENT_ID both hosted service only; narrow account for registering an organization address
+KEYCLOAK_PROVISIONER_CLIENT_SECRET both portal-api only (prod compose); a NAS install does not register addresses
+AUTH_TRUST_HOST both set by the web app itself when each organization has its own address; never passed in
+OPERATOR_TENANT_SCHEME nas hosted service only; local test stacks use http
+OPERATOR_CONFIRM_HOST nas hosted service only; skips the address check on a local stack
+OPERATOR_REQUEST_LEASE_MS nas hosted service only; test hook for the operator interface
+GEOCODER_DIR both managed geocoder data folder; the image default matches the compose volume, override only for local dev
+GEOCODER_PORT both managed geocoder port; MANAGED_GEOCODER_URL in compose assumes the default 8091
+ROUTING_DIR both travel time data folder; the image default matches the compose volume, override only for local dev
+ROUTING_URL nas travel time (#857) runs on the VPS stack for now; the NAS stack has no routing container yet, so the mode stays hidden
+ROUTING_REGIONS nas travel time (#857) runs on the VPS stack for now; the NAS stack has no routing container yet
+OPEN_GEOCODE_BIN both path to the open-geocode binary; the image installs it at the default, override only for local dev
+
+# Key rotation is documented for the VPS stack. nas-init.py rewrites
+# /boot/env on every start, so a retired key would not survive there.
+CREDENTIAL_ENCRYPTION_KEY_PREVIOUS nas rotation is a VPS procedure; the NAS env file is regenerated each start
+
+# Organization archive (RB-20). Optional tuning and a label, with defaults.
+ARCHIVE_DUCKDB_MAX_MEMORY both optional cap for the archive layer writer and reader, defaults to 256MB; not an operator setting
+ARCHIVE_DUCKDB_THREADS both optional thread cap for the archive layer writer and reader, defaults to 2; not an operator setting
+PORTAL_VERSION both optional label written into an archive manifest, falls back to the package version
+ROUTING_MAX_EXTRACT_BYTES nas travel time (#857) runs on the VPS stack for now; the NAS stack has no routing container yet

@@ -28,6 +28,7 @@ import {
   type UploadBusy,
 } from '@/components/upload-progress-panel';
 import { useT } from '@/lib/i18n/locale-context';
+import { StorageFullError } from '@/lib/storage-limit';
 import {
   importStreamErrorText,
   readImportStreamResult,
@@ -41,6 +42,7 @@ import {
 } from '@/lib/resumable-upload';
 import { V3FeatureBrowser } from './v3-feature-browser';
 import { SyncConflictsPanel } from './sync-conflicts-panel';
+import { LayerFeedPanel } from './layer-feed-panel';
 import { AddToMapButton } from '../add-to-map-button';
 
 /** Layer schema preview returned by `/ingest/stage` (same shape as the wizard). */
@@ -424,7 +426,10 @@ function LayerRow({ itemId, layer, allLayers, canEdit, canDownload }: RowProps) 
       } else {
         setMessage({
           kind: 'error',
-          text: (err as Error).message || t('layerDataPanel.uploadFailed'),
+          text:
+            err instanceof StorageFullError
+              ? t('storageLimit.uploadRefused')
+              : (err as Error).message || t('layerDataPanel.uploadFailed'),
         });
       }
     } finally {
@@ -647,6 +652,9 @@ function LayerRow({ itemId, layer, allLayers, canEdit, canDownload }: RowProps) 
         layerId={layer.id}
         canEdit={canEdit}
       />
+      {canEdit ? (
+        <LayerFeedPanel itemId={itemId} layerId={layer.id} fields={layer.fields ?? []} />
+      ) : null}
       {activeTab === 'attributes' ? (
         <div role="tabpanel" className="mt-2">
           <V3FeatureBrowser

@@ -51,6 +51,35 @@ outside of npm, with their licenses and provenance.
   `apps/portal-web/src/app/items/[id]/map/map-icons.ts` by
   `scripts/gen-map-icons.cjs`, used as map point symbols.
 
+## MapLibre Native for Android
+
+- Source: [maplibre/maplibre-native](https://github.com/maplibre/maplibre-native)
+- License: BSD-2-Clause.
+- What we ship: the `org.maplibre.gl:android-sdk` library inside the
+  Android field app (`clients/android/feature/map`), fetched from Maven
+  Central at build time. It draws the map, the collection layers and the
+  offline `pmtiles://` basemap. It needs no Google Play Services.
+
+## Android app tab icons derived from lucide
+
+- Source: [lucide](https://lucide.dev/), ISC-licensed.
+- What we ship: the `list`, `map` and `send` glyphs as Android vector
+  drawables in `clients/android/core/design/src/main/res/drawable/`.
+
+## open-geocode
+
+- Source: [open-geocode](https://github.com/open-geocode-rs/open-geocode),
+  Apache License 2.0.
+- What we ship: nothing in the repository. The portal-api image
+  downloads the v1.0.0 release binary at build time (pinned by
+  checksum) for the managed geocoder, with its LICENSE, NOTICE and
+  THIRD-PARTY-LICENSES under `/usr/share/doc/open-geocode/`; see
+  `apps/portal-api/Dockerfile`.
+- Data it builds from: OpenStreetMap (ODbL), U.S. Census TIGER
+  (public domain) and, when the admin turns it on, OpenAddresses
+  sources (each under its own licence; open-geocode leaves out
+  sources that forbid commercial use unless told otherwise).
+
 ## OpenStreetMap data
 
 - Source: [OpenStreetMap](https://www.openstreetmap.org/) via the

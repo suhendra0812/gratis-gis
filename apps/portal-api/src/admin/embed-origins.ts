@@ -27,7 +27,7 @@ type OrgPrisma = Pick<PrismaService, 'organization'>;
 /** The saved list, normalized again on read so a hand-edited row
  *  can never put a stray token into the CSP. */
 export async function readEmbedOrigins(prisma: OrgPrisma, orgId: string): Promise<string[]> {
-  const row = await prisma.organization.findUnique({
+  const row = await prisma.organization.findFirst({
     where: { id: orgId },
     select: { embedOrigins: true },
   });
@@ -59,16 +59,21 @@ export async function adminEmbedOriginsOrgId(
 }
 
 /**
- * The org whose list a public read returns, or null when there is
- * none (the caller answers 404). Single mode ignores `?org=`: the
- * list has always been the install's.
+ * The list a public read returns, or null when there is no such org
+ * (the caller answers 404). Single mode ignores `?org=`: the list has
+ * always been the install's. Multi mode reads it through the public
+ * fields of the org, since an anonymous reader cannot read the table.
  */
-export async function publicEmbedOriginsOrgId(
-  prisma: OrgPrisma,
+export async function publicEmbedOrigins(
+  prisma: Pick<PrismaService, 'organization' | '$queryRaw'>,
   orgSlug: string | undefined,
-): Promise<string | null> {
+): Promise<string[] | null> {
   const org = isMultiTenant()
     ? await resolvePublicOrg(prisma, { slug: orgSlug })
     : await installOrg(prisma);
-  return org?.id ?? null;
+  if (!org) return null;
+  const list = Array.isArray(org.embedOrigins)
+    ? org.embedOrigins.filter((o): o is string => typeof o === 'string')
+    : [];
+  return normalizeEmbedOrigins(list).origins;
 }

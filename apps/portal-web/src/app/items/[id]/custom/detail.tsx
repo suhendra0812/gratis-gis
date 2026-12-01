@@ -30,6 +30,7 @@ import {
   BarChart3,
   Filter as FilterIcon,
   Gauge,
+  List as ListIcon,
   Bookmark as BookmarkIcon,
   ChartSpline as ChartSplineIcon,
   ScanSearch as ScanSearchIcon,
@@ -88,6 +89,8 @@ import type {
   MapLayer,
   PanelAnchor,
   PanelArrangement,
+  FilterCompareKind,
+  FilterCompareOp,
   ViewerTarget,
   WebAppData,
 } from '@gratis-gis/shared-types';
@@ -96,6 +99,9 @@ import {
   CONTAINER_DEFAULT_GAP_PX,
   CONTAINER_GRID_MAX_COLUMNS,
   containerArrange,
+  compareKindOf,
+  compareNeedsSecond,
+  compareOpsFor,
   customTargetLayerId,
   DEFAULT_LAYER_ACCESS,
   DEFAULT_LAYER_INTERACTIONS,
@@ -118,6 +124,7 @@ import type {
 } from '@gratis-gis/shared-types';
 import { resolveAssetRefSync } from '@gratis-gis/shared-types';
 import { AssetPicker } from '@/components/asset-picker';
+import { AppHeaderBar } from './app-header';
 import type { CustomBasemap } from '@/lib/custom-basemap';
 import { MapCanvas } from '../map/map-canvas';
 import { PickMapDialog } from '../editor/pick-map-dialog';
@@ -163,6 +170,7 @@ interface ResolvedTargetLite {
   mapLayer: MapLayer;
 }
 import { ToolPicker } from './tool-picker';
+import { WhatsHereTotalsEditor } from './whats-here-totals';
 import { MAP_ICONS, MAP_ICON_CATEGORIES, renderIconSvg } from '../map/map-icons';
 
 /**
@@ -468,38 +476,49 @@ export function CustomAppDetail({
   // access private (the author can re-share via the standard share
   // dialog on the new item).  We open the new template in a new
   // tab so the author doesn't lose context of the app they're
-  // editing.  The blueprint is stored exactly as-is; the
-  // instantiation path in the wizard (stampBlueprint) rewrites
-  // widget ids on each new app stamped from this template.
+  // editing.  The instantiation path in the wizard (stampBlueprint)
+  // rewrites widget ids on each new app stamped from this template.
+  //
+  // #839: the server saves it from this app, leaving out references
+  // to items that are gone or unreadable rather than refusing the
+  // whole template, and says how many it left out.
   const [savingAsTemplate, setSavingAsTemplate] = useState(false);
+  const [templateNotice, setTemplateNotice] = useState<string | null>(null);
   const onSaveAsTemplate = useCallback(async () => {
     setSavingAsTemplate(true);
     setError(null);
+    setTemplateNotice(null);
     try {
-      const res = await fetch('/api/portal/items', {
+      const res = await fetch(`/api/portal/items/${itemId}/save-as-template`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          type: 'app_template',
-          title: `${itemTitle} (template)`,
-          description: `Saved from ${itemTitle}`,
-          tags: ['user-saved'],
-          data: app,
-          access: 'private',
-        }),
+        body: JSON.stringify({ title: `${itemTitle} (template)`, data: app }),
       });
       if (!res.ok) {
-        const txt = await res.text().catch(() => '');
-        throw new Error(`save-as-template failed: ${res.status} ${txt}`);
+        const body = (await res.json().catch(() => null)) as { message?: unknown } | null;
+        const reason =
+          typeof body?.message === 'string'
+            ? body.message
+            : Array.isArray(body?.message)
+              ? body.message.join(' ')
+              : `error ${res.status}`;
+        throw new Error(`Could not save as template: ${reason}`);
       }
-      const body = (await res.json()) as { id: string };
+      const body = (await res.json()) as { id: string; omittedItemIds?: string[] };
+      const left = body.omittedItemIds?.length ?? 0;
+      setTemplateNotice(
+        left > 0
+          ? `Template saved. ${left} reference${left === 1 ? '' : 's'} to an item that no longer exists or that you cannot open ${left === 1 ? 'was' : 'were'} left out.`
+          : 'Template saved.',
+      );
+      setTimeout(() => setTemplateNotice(null), left > 0 ? 12000 : 3000);
       window.open(`/items/${body.id}`, '_blank', 'noopener,noreferrer');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'save-as-template failed');
+      setError(err instanceof Error ? err.message : 'Could not save as template.');
     } finally {
       setSavingAsTemplate(false);
     }
-  }, [app, itemTitle]);
+  }, [app, itemId, itemTitle]);
 
   const updateApp = useCallback((patch: AppPatch) => {
     // An explicit undefined means "unset this", not "leave it alone".
@@ -1032,6 +1051,11 @@ export function CustomAppDetail({
       {saved && (
         <span className="text-xs font-medium text-success">Saved</span>
       )}
+      {templateNotice && (
+        <span className="text-xs font-medium text-ink-1" role="status">
+          {templateNotice}
+        </span>
+      )}
       <button
         type="button"
         disabled={!canEdit || !dirty || saving}
@@ -1189,6 +1213,7 @@ export function CustomAppDetail({
               themePresetId={app.themePresetId}
               themeTokens={resolvedThemeTokens}
               itemTitle={itemTitle}
+              header={app.header}
               onSetActiveTabIdx={setActiveTabIdx}
               onSelect={setSelectedWidgetId}
               onCanvasDrop={(kind, col, row, targetParentId, targetLayout, preset) =>
@@ -1294,12 +1319,15 @@ function basemapItemToCustomBasemap(
   switch (d.kind) {
     case 'style-url':
       if (!d.styleUrl) return null;
-      url = d.styleUrl;
+      // A keyed basemap draws only with the key the server filled in (#854).
+      if (d.keyed && !d.resolvedStyleUrl) return null;
+      url = d.resolvedStyleUrl ?? d.styleUrl;
       sourceKind = 'vector-style';
       break;
     case 'tile-url':
       if (!d.tileUrl) return null;
-      url = d.tileUrl;
+      if (d.keyed && !d.resolvedTileUrl) return null;
+      url = d.resolvedTileUrl ?? d.tileUrl;
       sourceKind = 'xyz';
       break;
     case 'wms':
@@ -1607,6 +1635,13 @@ const PALETTE_TILES: Array<{
     label: 'Indicator',
     Icon: Gauge,
     hint: 'One big number from a target layer',
+    category: 'data',
+  },
+  {
+    kind: 'feature-list',
+    label: 'Feature list',
+    Icon: ListIcon,
+    hint: 'Scrolling list of a layer\u2019s features; click to zoom',
     category: 'data',
   },
   {
@@ -2155,6 +2190,7 @@ function Canvas({
   themePresetId,
   themeTokens,
   itemTitle,
+  header,
   onSetActiveTabIdx,
   onSelect,
   onCanvasDrop,
@@ -2198,6 +2234,8 @@ function Canvas({
    * inline themed-containers render.
    */
   itemTitle: string;
+  /** The app's header settings, drawn above the canvas like the runtime. */
+  header: CustomAppData['header'];
   onSetActiveTabIdx: (widgetId: string, idx: number) => void;
   onSelect: (id: string | null) => void;
   onCanvasDrop: (
@@ -3074,9 +3112,14 @@ function Canvas({
       // of the canvas, no way to scroll if it goes off screen."
       // Theme font applied so the designer preview matches the runtime.
       style={{ fontFamily: 'var(--app-font, var(--font-sans))' }}
-      className="relative flex h-full w-full overflow-hidden rounded-lg border border-border bg-[hsl(var(--app-surface-0))]"
+      className="relative flex h-full w-full flex-col overflow-hidden rounded-lg border border-border bg-[hsl(var(--app-surface-0))]"
     >
       {viewToggle}
+      {/* The app's header bar, so the logo, title and theme colors
+          show while designing the way they do in the runtime. */}
+      {header && header.show !== false ? (
+        <AppHeaderBar header={header} itemTitle={itemTitle} />
+      ) : null}
       <div
         ref={canvasRef}
         onDragOver={onDragOver}
@@ -3788,6 +3831,10 @@ function summarizeWidget(w: CustomWidget): string {
       return w.config.aggregate === 'count'
         ? `count of #${w.config.targetIndex}`
         : `${w.config.aggregate} ${w.config.valueField ?? '(pick a field)'}`;
+    case 'feature-list':
+      return w.config.titleField || w.config.titleExpression
+        ? `titles from ${w.config.titleField ?? 'an expression'}`
+        : '(pick a title field)';
     case 'filter':
       return w.config.field ? `by ${w.config.field}` : '(pick a field)';
     case 'image':
@@ -4076,6 +4123,70 @@ function AppProperties({
           />
           Show the header bar
         </label>
+        <label className="flex items-center gap-2 text-xs text-ink-1">
+          <input
+            type="checkbox"
+            checked={app.header?.themed === true}
+            disabled={!canEdit || app.header?.show === false}
+            onChange={(e) =>
+              onUpdateApp({ header: patchHeaderFlag(app.header, 'themed', e.target.checked) })
+            }
+          />
+          Use the theme's header colors for the bar and page tabs
+        </label>
+        <div className="space-y-3 rounded-md border border-border p-3">
+          <p className="text-xs font-medium text-ink-0">Header logo</p>
+          <AssetPicker
+            value={app.header?.logo?.asset ?? null}
+            onChange={(next) =>
+              onUpdateApp({ header: patchHeaderLogo(app.header, { asset: next }) })
+            }
+            acceptMimePrefixes={['image/']}
+            disabled={!canEdit}
+            label="Logo image"
+            hint="Shown left of the title, scaled down to fit the bar."
+          />
+          {app.header?.logo?.asset ? (
+            <>
+              <Field
+                label="Logo alt text"
+                hint="What a screen reader says. Leave blank if the title already says it."
+              >
+                <input
+                  type="text"
+                  value={app.header.logo.alt ?? ''}
+                  disabled={!canEdit}
+                  onChange={(e) =>
+                    onUpdateApp({ header: patchHeaderLogo(app.header, { alt: e.target.value }) })
+                  }
+                  className="w-full rounded-md border border-border bg-surface-1 px-2.5 py-1.5 text-sm focus:border-ink-1 focus:outline-hidden focus:ring-0"
+                />
+              </Field>
+              <Field label="Logo link" hint="Optional web address (http or https) the logo opens.">
+                <input
+                  type="url"
+                  value={app.header.logo.href ?? ''}
+                  disabled={!canEdit}
+                  onChange={(e) =>
+                    onUpdateApp({ header: patchHeaderLogo(app.header, { href: e.target.value }) })
+                  }
+                  className="w-full rounded-md border border-border bg-surface-1 px-2.5 py-1.5 text-sm focus:border-ink-1 focus:outline-hidden focus:ring-0"
+                />
+              </Field>
+              <label className="flex items-center gap-2 text-xs text-ink-1">
+                <input
+                  type="checkbox"
+                  checked={app.header?.hideTitle === true}
+                  disabled={!canEdit}
+                  onChange={(e) =>
+                    onUpdateApp({ header: patchHeaderFlag(app.header, 'hideTitle', e.target.checked) })
+                  }
+                />
+                Hide the title text (the logo carries the name)
+              </label>
+            </>
+          ) : null}
+        </div>
         {/* Auto-refresh had no control at all: the dashboard starters
             set it and nobody else could. */}
         <Field
@@ -4315,6 +4426,7 @@ function SourceRow({
   onRemove: () => void;
 }) {
   const myFields = useTargetFields(source.layer);
+  const ownTitle = useLayerTitle(source.layer);
   const parent = siblings.find((o) => o.id === source.via?.sourceId);
   const parentFields = useTargetFields(parent?.layer);
   return (
@@ -4326,7 +4438,8 @@ function SourceRow({
           value={source.label ?? ''}
           disabled={!canEdit}
           onChange={(e) => onChange({ label: e.target.value || undefined })}
-          placeholder={source.layer.layerKey}
+          placeholder={ownTitle ?? source.layer.layerKey}
+          title={ownTitle ?? source.layer.layerKey}
           className="min-w-0 flex-1 rounded border border-transparent bg-transparent px-1 py-0.5 text-2xs text-ink-0 hover:border-border focus:border-ink-1 focus:outline-hidden"
           aria-label="Layer name"
         />
@@ -4414,7 +4527,7 @@ function SourceRow({
             >
               {siblings.map((o) => (
                 <option key={o.id} value={o.id}>
-                  {o.label?.trim() || o.layer.layerKey}
+                  <SourceName source={o} />
                 </option>
               ))}
             </select>
@@ -4848,7 +4961,7 @@ function WidgetConfigForm({
                   ) : null}
                   {appTargets.map((src, i) => (
                     <option key={src.id} value={i}>
-                      {src.label?.trim() || src.layer.layerKey}
+                      <SourceName source={src} />
                     </option>
                   ))}
                 </>
@@ -4927,6 +5040,16 @@ function WidgetConfigForm({
     case 'chart':
       return (
         <ChartWidgetConfigEditor
+          config={widget.config}
+          canEdit={canEdit}
+          appTargets={appTargets}
+          mapWidgets={mapWidgets}
+          onChangeConfig={onChangeConfig}
+        />
+      );
+    case 'feature-list':
+      return (
+        <FeatureListConfigEditor
           config={widget.config}
           canEdit={canEdit}
           appTargets={appTargets}
@@ -5129,6 +5252,19 @@ function WidgetConfigForm({
               <option value="kilometers">Kilometers</option>
             </select>
           </label>
+          <WhatsHereTotalsEditor
+            mapId={
+              (() => {
+                const boundId = widget.config.kind === 'whats-here' ? widget.config.mapWidgetId : '';
+                const bound = mapWidgets.find((m) => m.id === boundId);
+                return bound?.config.kind === 'map' ? bound.config.mapId : undefined;
+              })() ?? appMapId
+            }
+            settings={widget.config.layers ?? []}
+            allowChangeTotals={widget.config.allowChangeTotals !== false}
+            canEdit={canEdit}
+            onChange={(patch) => onChangeConfig(patch)}
+          />
           <p className="text-xs leading-snug text-muted">
             Viewers draw an area, tap a point, search an address or pick
             shapes such as parcels on the bound map, then see what every
@@ -6398,7 +6534,7 @@ function FeatureMutationWidgetConfigEditor({
           ) : null}
           {appTargets.map((src, i) => (
             <option key={src.id} value={i}>
-              {`Only ${src.label?.trim() || src.layer.layerKey}`}
+              Only <SourceName source={src} />
             </option>
           ))}
         </select>
@@ -8421,6 +8557,52 @@ function patchHeader(
   return next;
 }
 
+/** Set or clear one on/off header flag; an off flag is deleted, not stored. */
+function patchHeaderFlag(
+  header: CustomAppData['header'],
+  key: 'themed' | 'hideTitle',
+  on: boolean,
+): NonNullable<CustomAppData['header']> {
+  const next: NonNullable<CustomAppData['header']> = { ...(header ?? {}) };
+  if (on) next[key] = true;
+  else delete next[key];
+  return next;
+}
+
+/**
+ * Patch the header logo. Clearing the image drops the whole logo block
+ * and the hide-title switch with it, so a title can never be hidden
+ * with no logo to stand in for it.
+ */
+function patchHeaderLogo(
+  header: CustomAppData['header'],
+  patch: { asset?: AssetRef | null; alt?: string; href?: string },
+): NonNullable<CustomAppData['header']> {
+  const next: NonNullable<CustomAppData['header']> = { ...(header ?? {}) };
+  const logo: NonNullable<NonNullable<CustomAppData['header']>['logo']> = {
+    ...(next.logo ?? {}),
+  };
+  if ('asset' in patch) {
+    if (patch.asset) logo.asset = patch.asset;
+    else delete logo.asset;
+  }
+  if (patch.alt !== undefined) {
+    if (patch.alt.trim()) logo.alt = patch.alt;
+    else delete logo.alt;
+  }
+  if (patch.href !== undefined) {
+    if (patch.href.trim()) logo.href = patch.href.trim();
+    else delete logo.href;
+  }
+  if (logo.asset) {
+    next.logo = logo;
+  } else {
+    delete next.logo;
+    delete next.hideTitle;
+  }
+  return next;
+}
+
 /**
  * Resolve the app's targets into the shape the runtime renderers
  * expect, so the canvas can draw real widgets instead of placeholder
@@ -8446,6 +8628,50 @@ type LayerItemLite = {
     }>;
   };
 };
+
+/**
+ * What to call one layer of a data layer item when the author has not
+ * named it (#838): the item's title, plus the layer's own label when
+ * the item holds more than one layer. Null when the layer is not
+ * found, so the caller can fall back to its key.
+ */
+function layerTitle(item: LayerItemLite, layerKey: string): string | null {
+  const layers = item.data?.layers ?? [];
+  const sub = layers.find((l) => l.id === layerKey);
+  if (!sub) return null;
+  const itemTitle = item.title?.trim() || null;
+  const subLabel = sub.label?.trim() || null;
+  if (!itemTitle) return subLabel;
+  if (layers.length <= 1 || !subLabel || subLabel === itemTitle) return itemTitle;
+  return `${itemTitle} / ${subLabel}`;
+}
+
+/** The layer's own title, read through the shared item cache. */
+function useLayerTitle(target: ViewerTarget): string | null {
+  const [title, setTitle] = useState<string | null>(null);
+  const { dataLayerId, layerKey } = target;
+  useEffect(() => {
+    let cancelled = false;
+    setTitle(null);
+    void fetchLayerItem(dataLayerId).then((item) => {
+      if (!cancelled) setTitle(item ? layerTitle(item, layerKey) : null);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [dataLayerId, layerKey]);
+  return title;
+}
+
+/**
+ * A source's name as the designer shows it: the author's label, else
+ * the layer's title, else its key while the title loads or when the
+ * layer is gone. Renders plain text, so it also works inside <option>.
+ */
+function SourceName({ source }: { source: AppDataSource }) {
+  const title = useLayerTitle(source.layer);
+  return <>{source.label?.trim() || title || source.layer.layerKey}</>;
+}
 
 /**
  * Data_layer item reads shared by every layer picker and field picker
@@ -8493,7 +8719,7 @@ function useResolvedTargets(sources: AppDataSource[]): ResolvedTargetLite[] {
           if (item.data?.version !== 3) continue;
           const sub = item.data.layers?.find((l) => l.id === t.layerKey);
           if (!sub) continue;
-          const title = `${item.title ?? 'Layer'} / ${sub.label ?? t.layerKey}`;
+          const title = layerTitle(item, t.layerKey) ?? t.layerKey;
           out.push({
             sourceId: src.id,
             dataLayerId: t.dataLayerId,
@@ -8627,12 +8853,9 @@ function TargetSelect({
    *  the id is what survives source removal and reordering. */
   onChange: (index: number, sourceId: string | undefined) => void;
 }) {
-  // Resolve the layers' real names. The list used to read
-  // "#0 4d029569 / bridges", which asks an author to recognise a
-  // layer by eight characters of its item's UUID; nobody can, and it
-  // is the kind of database detail the UI is supposed to keep to
-  // itself.
-  const resolved = useResolvedTargets(appTargets);
+  // Options show the layers' real names (SourceName). The list used
+  // to read "#0 4d029569 / bridges", which asks an author to
+  // recognise a layer by eight characters of its item's UUID.
   // Same precedence as useWidgetSource: an id that no longer exists
   // (its layer was removed) binds to nothing at runtime, so it must
   // not fall back to the legacy index here either.  Show an explicit
@@ -8669,9 +8892,7 @@ function TargetSelect({
             ) : null}
             {appTargets.map((src, i) => (
               <option key={src.id} value={i}>
-                {src.label?.trim() ||
-                  resolved.find((r) => r.sourceId === src.id)?.title ||
-                  src.layer.layerKey}
+                <SourceName source={src} />
               </option>
             ))}
           </>
@@ -8775,32 +8996,166 @@ function FilterWidgetConfigEditor({
           className="w-full rounded-md border border-border bg-surface-1 px-2 py-1 text-xs"
         />
       </Field>
-      <Field label="Style">
+      <Field
+        label="Readers"
+        hint="Pick from the field's values, or type a value and choose how to compare it. Several filters on a page narrow it together."
+      >
         <select
-          value={config.presentation ?? 'dropdown'}
+          value={config.mode ?? 'values'}
           disabled={!canEdit}
-          onChange={(e) => onChangeConfig({ presentation: e.target.value })}
+          onChange={(e) =>
+            onChangeConfig({
+              mode: e.target.value === 'compare' ? 'compare' : undefined,
+            })
+          }
           className="w-full rounded-md border border-border bg-surface-1 px-2 py-1 text-xs"
         >
-          <option value="dropdown">Dropdown</option>
-          <option value="buttons">Buttons</option>
+          <option value="values">Pick from a list of values</option>
+          <option value="compare">Type a value and compare</option>
         </select>
       </Field>
-      <Field
-        label="Max values"
-        hint="Longest list of values to offer, biggest groups first."
-      >
-        <NumberInput
-          value={config.maxOptions ?? 50}
-          min={2}
-          max={500}
-          disabled={!canEdit}
-          onChange={(v) =>
-            onChangeConfig({ maxOptions: Math.max(2, Math.min(500, v)) })
-          }
+      {config.mode === 'compare' ? (
+        <FilterCompareSettings
+          config={config}
+          canEdit={canEdit}
+          kind={compareKindOf(
+            fields.find((f) => f.name === config.field)?.type as Parameters<typeof compareKindOf>[0],
+          )}
+          onChangeConfig={onChangeConfig}
         />
-      </Field>
+      ) : (
+        <>
+          <Field label="Style">
+            <select
+              value={config.presentation ?? 'dropdown'}
+              disabled={!canEdit}
+              onChange={(e) => onChangeConfig({ presentation: e.target.value })}
+              className="w-full rounded-md border border-border bg-surface-1 px-2 py-1 text-xs"
+            >
+              <option value="dropdown">Dropdown</option>
+              <option value="buttons">Buttons</option>
+            </select>
+          </Field>
+          <Field
+            label="Max values"
+            hint="Longest list of values to offer, biggest groups first."
+          >
+            <NumberInput
+              value={config.maxOptions ?? 50}
+              min={2}
+              max={500}
+              disabled={!canEdit}
+              onChange={(v) =>
+                onChangeConfig({ maxOptions: Math.max(2, Math.min(500, v)) })
+              }
+            />
+          </Field>
+        </>
+      )}
     </div>
+  );
+}
+
+const COMPARE_OP_NAMES: Record<FilterCompareOp, string> = {
+  eq: 'equals',
+  ne: 'does not equal',
+  gt: 'is more than',
+  gte: 'is at least',
+  lt: 'is less than',
+  lte: 'is at most',
+  between: 'is between',
+  contains: 'contains',
+  'year-in': 'is in the year',
+  'year-from': 'is from the year on',
+};
+
+/**
+ * Compare-mode settings for a filter widget (#852): leave the
+ * comparison to the reader, fix it and leave only the value open, or
+ * fix the value too so the reader can only turn the filter on or off.
+ * What is offered follows the field's type, as it does for readers.
+ */
+function FilterCompareSettings({
+  config,
+  canEdit,
+  kind,
+  onChangeConfig,
+}: {
+  config: Extract<CustomWidget['config'], { kind: 'filter' }>;
+  canEdit: boolean;
+  kind: FilterCompareKind;
+  onChangeConfig: (patch: Record<string, unknown>) => void;
+}) {
+  const ops = compareOpsFor(kind);
+  const op = config.operator && ops.includes(config.operator) ? config.operator : undefined;
+  const input =
+    'w-full rounded-md border border-border bg-surface-1 px-2 py-1 text-xs';
+  const valueType = kind === 'number' ? 'number' : kind === 'date' ? 'date' : 'text';
+  const yearOp = op === 'year-in' || op === 'year-from';
+  return (
+    <>
+      <Field
+        label="Comparison"
+        hint="Readers choose, or you fix it and they type only the value."
+      >
+        <select
+          value={op ?? ''}
+          disabled={!canEdit}
+          onChange={(e) =>
+            onChangeConfig({
+              operator: e.target.value === '' ? undefined : e.target.value,
+              ...(e.target.value === '' ? { toggleOnly: undefined } : {}),
+            })
+          }
+          className={input}
+        >
+          <option value="">Reader chooses</option>
+          {ops.map((o) => (
+            <option key={o} value={o}>
+              {COMPARE_OP_NAMES[o]}
+            </option>
+          ))}
+        </select>
+      </Field>
+      {op ? (
+        <Field
+          label="Value"
+          hint="With a fixed value the reader only turns the filter on or off."
+        >
+          <label className="mb-1 flex items-center gap-2 text-xs">
+            <input
+              type="checkbox"
+              checked={Boolean(config.toggleOnly)}
+              disabled={!canEdit}
+              onChange={(e) =>
+                onChangeConfig({ toggleOnly: e.target.checked ? true : undefined })
+              }
+            />
+            Readers only turn it on or off
+          </label>
+          {config.toggleOnly ? (
+            <div className="flex items-center gap-1">
+              <input
+                type={yearOp ? 'number' : valueType}
+                value={config.value ?? ''}
+                disabled={!canEdit}
+                onChange={(e) => onChangeConfig({ value: e.target.value || undefined })}
+                className={input}
+              />
+              {compareNeedsSecond(op) ? (
+                <input
+                  type={valueType}
+                  value={config.valueTo ?? ''}
+                  disabled={!canEdit}
+                  onChange={(e) => onChangeConfig({ valueTo: e.target.value || undefined })}
+                  className={input}
+                />
+              ) : null}
+            </div>
+          ) : null}
+        </Field>
+      ) : null}
+    </>
   );
 }
 
@@ -9337,6 +9692,152 @@ function ChartWidgetConfigEditor({
 
 /** Indicator inspector: the measure, its caption, how it reads, and
  *  an optional comparison. */
+function FeatureListConfigEditor({
+  config,
+  canEdit,
+  appTargets,
+  mapWidgets,
+  onChangeConfig,
+}: {
+  config: Extract<CustomWidget['config'], { kind: 'feature-list' }>;
+  canEdit: boolean;
+  appTargets: AppDataSource[];
+  mapWidgets: CustomWidget[];
+  onChangeConfig: (patch: Record<string, unknown>) => void;
+}) {
+  const target = appTargets.find((src) =>
+    config.sourceId !== undefined
+      ? src.id === config.sourceId
+      : appTargets.indexOf(src) === config.targetIndex,
+  )?.layer;
+  const { fields, loading } = useTargetFields(target);
+  const fieldSelect = (
+    value: string | undefined,
+    key: 'titleField' | 'subtitleField' | 'sortField',
+    blank: string,
+  ) => (
+    <select
+      value={value ?? ''}
+      disabled={!canEdit}
+      onChange={(e) => onChangeConfig({ [key]: e.target.value || undefined })}
+      className="w-full rounded-md border border-border bg-surface-1 px-2 py-1 text-xs"
+    >
+      <option value="">{blank}</option>
+      {fields.map((f) => (
+        <option key={f.name} value={f.name}>
+          {f.name}
+        </option>
+      ))}
+    </select>
+  );
+  return (
+    <div className="space-y-3">
+      <TargetSelect
+        value={config.targetIndex}
+        sourceId={config.sourceId}
+        appTargets={appTargets}
+        canEdit={canEdit}
+        onChange={(i, id) =>
+          onChangeConfig({
+            targetIndex: i,
+            ...(id ? { sourceId: id } : {}),
+            // Fields of the old layer name nothing on the new one.
+            ...(layerChanged(target, appTargets[i]?.layer)
+              ? {
+                  titleField: undefined,
+                  subtitleField: undefined,
+                  sortField: undefined,
+                  titleExpression: undefined,
+                }
+              : {}),
+          })
+        }
+      />
+      <Field
+        label="Title field"
+        hint={
+          loading
+            ? 'Reading the layer schema\u2026'
+            : 'The text on each row.'
+        }
+      >
+        {fieldSelect(config.titleField, 'titleField', '(pick a field)')}
+      </Field>
+      <Field
+        label="Title expression"
+        hint="Optional. Builds the title from several fields, for example concat({{name}}, ' (', {{status}}, ')'). Used when it gives a value; otherwise the title field shows."
+      >
+        <input
+          type="text"
+          value={config.titleExpression ?? ''}
+          disabled={!canEdit}
+          onChange={(e) =>
+            onChangeConfig({ titleExpression: e.target.value || undefined })
+          }
+          className="w-full rounded-md border border-border bg-surface-1 px-2 py-1 font-mono text-xs"
+        />
+      </Field>
+      <Field label="Second line" hint="Optional. One more field under the title.">
+        {fieldSelect(config.subtitleField, 'subtitleField', '(none)')}
+      </Field>
+      <Field label="Sort by" hint="Blank sorts by the title field.">
+        {fieldSelect(config.sortField, 'sortField', '(title field)')}
+      </Field>
+      <Field label="Order">
+        <select
+          value={config.sortDir ?? 'asc'}
+          disabled={!canEdit}
+          onChange={(e) => onChangeConfig({ sortDir: e.target.value })}
+          className="w-full rounded-md border border-border bg-surface-1 px-2 py-1 text-xs"
+        >
+          <option value="asc">Ascending (A to Z, low to high)</option>
+          <option value="desc">Descending (Z to A, high to low)</option>
+        </select>
+      </Field>
+      <Field
+        label="Map"
+        hint="The map a click zooms and a hover outlines. Blank uses the first map on the page. To list only what is in view, turn on follow the map on the layer's data source."
+      >
+        <select
+          value={config.mapWidgetId ?? ''}
+          disabled={!canEdit}
+          onChange={(e) =>
+            onChangeConfig({ mapWidgetId: e.target.value || undefined })
+          }
+          className="w-full rounded-md border border-border bg-surface-1 px-2 py-1 text-xs"
+        >
+          <option value="">First map on the page</option>
+          {mapWidgets.map((m) => (
+            <option key={m.id} value={m.id}>
+              Map · {m.id.slice(2, 10)}
+            </option>
+          ))}
+        </select>
+      </Field>
+      <Field label="Caption" hint="Shown above the list. Defaults to the layer's name.">
+        <input
+          type="text"
+          value={config.label ?? ''}
+          disabled={!canEdit}
+          onChange={(e) => onChangeConfig({ label: e.target.value || undefined })}
+          className="w-full rounded-md border border-border bg-surface-1 px-2 py-1 text-xs"
+        />
+      </Field>
+      <Field label="Rows per load" hint="More rows load as the reader scrolls.">
+        <NumberInput
+          value={config.pageSize ?? 50}
+          min={10}
+          max={200}
+          disabled={!canEdit}
+          onChange={(v) =>
+            onChangeConfig({ pageSize: Math.max(10, Math.min(200, v)) })
+          }
+        />
+      </Field>
+    </div>
+  );
+}
+
 function IndicatorWidgetConfigEditor({
   config,
   canEdit,
@@ -9741,6 +10242,9 @@ function defaultLayoutForKind(kind: CustomWidgetKind): CustomLayout {
     // tiles across the top of a page is the natural first drop.
     case 'indicator':
       return { col: 1, row: 1, colSpan: 48, rowSpan: 40 };
+    // A list is a tall narrow column next to the map.
+    case 'feature-list':
+      return { col: 1, row: 1, colSpan: 32, rowSpan: 64 };
     // A filter is a control, not a reading surface: one label plus
     // one input, sized like a toolbar row.
     case 'filter':
@@ -10199,6 +10703,13 @@ function stampWidget(kind: CustomWidgetKind, layout: CustomLayout): CustomWidget
           chartType: 'bar',
           aggregate: 'count',
         },
+      };
+    case 'feature-list':
+      return {
+        id,
+        kind,
+        layout,
+        config: { kind: 'feature-list', targetIndex: 0 },
       };
     case 'indicator':
       return {

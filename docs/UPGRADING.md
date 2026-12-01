@@ -20,8 +20,9 @@ Before any upgrade:
    backup archive (database plus uploaded files). Download it off the
    host.
 2. Keep a copy of `infra/.env.prod` somewhere safe.
-   `CREDENTIAL_ENCRYPTION_KEY` cannot be regenerated without losing
-   encrypted credentials.
+   `CREDENTIAL_ENCRYPTION_KEY` cannot simply be replaced without losing
+   encrypted credentials. To change it, follow
+   [secret-rotation.md](./operations/secret-rotation.md).
 3. Optionally, for extra safety on big jumps: stop the stack and
    snapshot the PostgreSQL and MinIO Docker volumes at the host level.
 
@@ -103,6 +104,17 @@ Migrations are forward-only. Down migrations are not provided.
 ### Release-specific steps
 
 Most releases need nothing beyond `deploy.sh`. The exceptions:
+
+**From v1.7 to v2.0.** See [upgrades/1.7-to-2.0.md](./upgrades/1.7-to-2.0.md):
+backup, the Postgres restart, row-level security, new settings and how to
+turn on travel time.
+
+**ArcGIS Pro and QGIS sign-in secret (`GRATIS_SIGNING_SECRET`).**
+Nothing to do by hand. `deploy.sh` adds the secret to `infra/.env.prod`,
+and a NAS adds it on the next start with the current compose file.
+Anyone signed in from ArcGIS Pro or QGIS is asked to sign in again once.
+Until the secret is added, the API keeps signing with the MinIO secret
+and logs a warning.
 
 **The first release after v1.6.1: Postgres base image moved to Debian
 trixie (#748).** The Postgres image is now `postgis/postgis:17-3.6`
@@ -203,12 +215,83 @@ restore the data. In order:
 2. Restore the backup you took before the upgrade. The admin Backup
    page can preview and restore an archive (this is destructive and
    asks for confirmation), or restore the host-level volume snapshots
-   if you took those.
+   if you took those. Exception: for v2.0, only the volume snapshot
+   is known to work, because 1.7 cannot start on a database whose
+   PostGIS is 3.7. Follow the order in
+   [upgrades/1.7-to-2.0.md](./upgrades/1.7-to-2.0.md).
 
 Anything written between the upgrade and the restore is lost with the
 restore. If users worked on the new release before you decided to roll
 back, export what they need first.
 
+**Credentials saved after the upgrade.** From the release that added
+`CREDENTIAL_ENCRYPTION_KEY_PREVIOUS`, stored credentials (saved service
+connections, AI provider keys, the SMTP password and the OpenAddresses
+token) are written in a new format that older releases cannot read. If
+you redeploy an older tag without restoring a backup, every credential
+saved or changed since the upgrade, and all of them after a key
+rotation, reads as missing and has to be entered again. A restored
+backup from before the upgrade brings back the old format, so it is not
+affected.
+
 When a rollback keeps failing, or you are unsure whether the schema
 moved, open an issue with the output of `./infra/doctor.sh` and the
 deploy log rather than experimenting on the production database.
+
+## 5. Switching an existing install to many organizations
+
+Setting `GRATIS_TENANCY=multi` on an install that already has data
+changes who can see what. Two things to check first: the AGO connections below, and the stored files in the last part of this section.
+
+- **AGO import connections.** Each connection now belongs to one
+  organization. Connections made before the switch have no owner, so
+  they become the operator's, and they are private to the operator
+  until it marks them shared. Every other organization's admins stop
+  seeing them. Before the switch, decide which connections should
+  stay. After it, the operator opens **Admin, Migrations, From AGO,
+  Connections**, edits each one to keep, and ticks "Let other
+  organizations use this connection". An organization can also add
+  its own connection for the same AGO portal.
+- A shared connection signs in through each organization's own
+  address. AGO accepts several redirect URIs on one app registration
+  (a list), but its documentation says nothing about wildcard
+  redirect URIs, so do not rely on one. List each organization's
+  callback address (`https://<address>/admin/migrations/from-ago/oauth-callback`)
+  on the AGO app, or have the organization register its own app and
+  connection.
+
+### Stored files: required dry run first
+
+Skip this for a standard single-organization install. It applies only
+when an install that already holds files is moved to
+`GRATIS_TENANCY=multi`, including a restored snapshot such as the
+public demo. A hosted install that starts empty needs nothing.
+
+In several-organizations mode a file stored before organizations were
+part of its key is served only when the storage usage ledger names the
+organization it belongs to. The first fill and the nightly reconcile
+record that owner from every place the portal keeps a reference: file
+attachments, item data fields and storage references, map icons,
+offline packages, feedback screenshots, public image URLs, cached
+embeddings, any string inside item JSON, item data snapshots, form
+responses and the parameters of analysis jobs that have not finished.
+A file that none of these names has no owner and is refused after the
+switch, though it stays in the bucket and is never deleted.
+
+Before you switch:
+
+1. Run the backfill as a dry run: `node
+   dist/storage/storage-usage-backfill.main.js`. Nothing is written.
+2. Read the line that says how many stored objects have no known
+   owner, and the examples listed under `unattributedSample` in the
+   printed summary.
+3. For each example, decide whether it matters. Files left over from a
+   deleted item or an unfinished upload usually do not. A file you
+   still need must be named by an item, snapshot or form response
+   before this step. This is a hard rule: owners are found from those
+   rows only by the first fill and by this backfill run. After the
+   switch the nightly run does not read them, so a file without an
+   owner stays refused, and no organization can claim it by writing its
+   key into its own data.
+4. Run it again with `--apply` (still before the switch), and confirm the unattributed count is
+   one you accept. Only then set `GRATIS_TENANCY=multi`.

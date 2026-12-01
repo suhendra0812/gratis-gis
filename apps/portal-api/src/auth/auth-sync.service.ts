@@ -10,6 +10,7 @@ import {
 import { PrismaService } from '../prisma/prisma.service.js';
 import { parseIntEnv } from '../common/env.js';
 import { isMultiTenant } from '../common/tenancy.js';
+import { normalizeOrgState, orgStateAllows } from '../org-state/org-state.js';
 import type { KeycloakClaims } from './jwt.strategy.js';
 import {
   effectiveCapabilities,
@@ -142,6 +143,9 @@ export function isMasterAdminAccount(
  * caller that some other org exists.
  */
 export const NOT_ATTACHED_MESSAGE = 'This account is not attached to an organization.';
+
+/** Sign-in refused because the org's state does not allow it (RB-12). */
+export const ORG_UNUSABLE_MESSAGE = 'This organization is not available right now.';
 
 @Injectable()
 export class AuthSyncService {
@@ -391,13 +395,13 @@ export class AuthSyncService {
       );
     const multi = isMultiTenant();
     let org = looksLikeUuid
-      ? await this.prisma.organization.findUnique({ where: { id: orgSlug } })
+      ? await this.prisma.organization.findFirst({ where: { id: orgSlug } })
       : null;
     if (!org && multi) {
       // Multi mode: a sign-in never creates an organization. Orgs are
       // made by provisioning. An unknown slug (or an id that matches
       // no org) is refused, with nothing written.
-      org = await this.prisma.organization.findUnique({
+      org = await this.prisma.organization.findFirst({
         where: { slug: orgSlug },
       });
       if (!org) {
@@ -413,7 +417,7 @@ export class AuthSyncService {
       // first-ever requests racing on a brand new org cannot collide
       // on the slug's unique index.
       org =
-        (await this.prisma.organization.findUnique({
+        (await this.prisma.organization.findFirst({
           where: { slug: orgSlug },
         })) ??
         (await this.prisma.organization.upsert({
@@ -422,7 +426,7 @@ export class AuthSyncService {
           create: { slug: orgSlug, name: initialOrgName(orgSlug) },
         }));
     }
-    if (multi) this.assertOrgUsable(org);
+    if (multi) this.assertOrgUsable(org, normalisedRole);
 
     // We key on `username` rather than Keycloak's `sub`. The local user.id is
     // our own stable identifier (possibly seeded or provisioned before the user
@@ -467,7 +471,7 @@ export class AuthSyncService {
     // window has not elapsed, no write happens at all. A write only
     // fires when the profile actually changed in Keycloak or the
     // throttle expired, and then only with the fields that need it.
-    const existing = await this.prisma.user.findUnique({
+    const existing = await this.prisma.user.findFirst({
       where: { username: claims.preferred_username },
     });
     // Soft-deleted accounts must not authenticate via a still-valid
@@ -691,12 +695,22 @@ export class AuthSyncService {
   }
 
   /**
-   * Multi mode only: refuse a sign-in to an org that may not be used.
-   * Empty for now; the check for a suspended org goes here. Called on
-   * the uncached build path, so a cached principal keeps working until
-   * its entry expires or is invalidated.
+   * Multi mode only: refuse a sign-in to an org that may not be used
+   * (RB-12; the rules are the table in org-state/org-state.ts). Called
+   * on the uncached build path, so a cached principal is not stopped
+   * here; the global OrgStateGuard stops its requests.
    */
-  private assertOrgUsable(_org: Organization): void {}
+  private assertOrgUsable(org: Organization, role: OrgRole): void {
+    // An org still being set up is not usable: nobody signs in until
+    // provisioning has finished every step. Same wording as before.
+    if (org.state === 'provisioning') {
+      throw new UnauthorizedException(NOT_ATTACHED_MESSAGE);
+    }
+    if (orgStateAllows(normalizeOrgState(org.state), 'signin', { isAdmin: role === 'admin' })) {
+      return;
+    }
+    throw new UnauthorizedException(ORG_UNUSABLE_MESSAGE);
+  }
 
   /**
    * Warn that a token named an org this install does not have. At most
@@ -737,7 +751,7 @@ export class AuthSyncService {
    * lockout checks that belong to a live credential.
    */
   async principalForUserId(userId: string): Promise<AuthUser | null> {
-    const user = await this.prisma.user.findUnique({
+    const user = await this.prisma.user.findFirst({
       where: { id: userId },
       include: { org: { select: { slug: true } } },
     });
@@ -796,12 +810,26 @@ export class AuthSyncService {
   }
 
   /**
+   * Put the built-in starters (basemaps, app templates, themes, print
+   * templates) in an org that has none yet, owned by `ownerId` unless
+   * the org already has an admin. Each seeder skips what is there, so
+   * this is safe to repeat. Multi mode never seeds on sign-in; org
+   * setup calls this instead.
+   */
+  async seedOrgDefaults(orgId: string, ownerId: string): Promise<void> {
+    await this.ensureBuiltinBasemaps(orgId, ownerId);
+    await this.ensureBuiltinAppTemplates(orgId, ownerId);
+    await this.ensureBuiltinThemes(orgId, ownerId);
+    await this.ensureBuiltinPrintTemplates(orgId, ownerId);
+  }
+
+  /**
    * Starters this org purged, as "<item type>/<seed kind>" (04-8).
    * An item that still exists, even in the trash, already stops a
    * reseed; this covers the ones the trash purge removed for good.
    */
   private async dismissedSeedKinds(orgId: string): Promise<Set<string>> {
-    const org = await this.prisma.organization.findUnique({
+    const org = await this.prisma.organization.findFirst({
       where: { id: orgId },
       select: { dismissedSeedKinds: true },
     });

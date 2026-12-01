@@ -114,11 +114,26 @@ const ids = (v: OrgFixture) => ({
 });
 
 export const ROUTES: Record<string, RouteEntry> = {
+  // ---------------------------------------------------------------- operator interface
+  // Own credential, internal network only, 404 unless multi. Not an org
+  // session at all, so the org-isolation probe has nothing to call it
+  // with. src/operator/operator.pg.spec.ts covers it.
+  'GET /api/operator/v1/health': skip('no-tenant-data', 'operator credential, not an org session; see src/operator/operator.pg.spec.ts'),
+  'GET /api/operator/v1/orgs': skip('no-tenant-data', 'operator credential, not an org session; see src/operator/operator.pg.spec.ts'),
+  'GET /api/operator/v1/orgs/:id': skip('no-tenant-data', 'operator credential, not an org session; see src/operator/operator.pg.spec.ts'),
+  'PUT /api/operator/v1/orgs/:id/entitlement': skip('no-tenant-data', 'operator credential, not an org session; see src/operator/operator.pg.spec.ts'),
+  'GET /api/operator/v1/orgs/:id/usage': skip('no-tenant-data', 'operator credential, not an org session; see src/operator/operator.pg.spec.ts'),
+  'POST /api/operator/v1/orgs': skip('no-tenant-data', 'operator credential, not an org session; see src/operator/operator.pg.spec.ts'),
+  'PATCH /api/operator/v1/orgs/:id': skip('no-tenant-data', 'operator credential, not an org session; see src/operator/operator.pg.spec.ts'),
+  'POST /api/operator/v1/orgs/:id/owner-invite': skip('no-tenant-data', 'operator credential, not an org session; see src/operator/operator.pg.spec.ts'),
+  'DELETE /api/operator/v1/orgs/:id': skip('no-tenant-data', 'operator credential, not an org session; see src/operator/operator.pg.spec.ts'),
+  'POST /api/operator/v1/hosts/reconcile': skip('no-tenant-data', 'operator credential, not an org session; see src/operator/operator.pg.spec.ts'),
   // ---------------------------------------------------------------- health, info
   'GET /health': none(),
   'GET /api/portal-info': pubNone({
     reason: 'cases for signed-in A, B and signed-out callers are in the suite',
   }),
+  'GET /api/org-state': none(),
   'GET /api/ai/status': list(),
   'GET /api/point-cloud/merge-limits': none(),
   'GET /api/tile-layer/mosaic-limits': none(),
@@ -149,19 +164,65 @@ export const ROUTES: Record<string, RouteEntry> = {
   'POST /api/admin/backup/runs/:id/restore': op({
     params: { id: '=00000000-0000-4000-8000-000000000001' },
   }),
+  'GET /api/admin/backup/offsite': op(),
+  'PATCH /api/admin/backup/offsite': op(),
+  'POST /api/admin/backup/offsite/test': op(),
+  'POST /api/admin/backup/offsite/check-key': op(),
+  'POST /api/admin/backup/offsite/take-over': op(),
+  'POST /api/admin/backup/offsite/signing-key': op(),
+  'POST /api/admin/backup/offsite/check-verify-key': op(),
+  'POST /api/admin/backup/runs/:id/offsite': op({
+    params: { id: '=00000000-0000-4000-8000-000000000001' },
+  }),
+  'GET /api/admin/backup/restore-tests/preflight': op(),
+  'GET /api/admin/backup/restore-tests': op(),
+  'POST /api/admin/backup/restore-tests': op(),
   'DELETE /api/admin/feedback/:id': op({ params: { id: '=00000000-0000-4000-8000-000000000001' } }),
   'GET /api/admin/feedback': op(),
   'GET /api/admin/feedback/:id/screenshot': op({
     params: { id: '=00000000-0000-4000-8000-000000000001' },
   }),
   'PATCH /api/admin/feedback/:id': op({ params: { id: '=00000000-0000-4000-8000-000000000001' } }),
-  'DELETE /api/admin/import-ago/connections/:id': op({
-    params: { id: '=00000000-0000-4000-8000-000000000001' },
+  'GET /api/admin/geocoder': op(),
+  'GET /api/admin/geocoder/regions': op(),
+  'GET /api/admin/geocoder/regions/outlines': op(),
+  'GET /api/admin/geocoder/regions/size': op(),
+  'GET /api/admin/geocoder/test': op(),
+  'POST /api/admin/geocoder/build': op(),
+  'POST /api/admin/geocoder/openaddresses/connect': op(),
+  'POST /api/admin/geocoder/openaddresses/signup': op(),
+  'PUT /api/admin/geocoder': op(),
+  'GET /api/admin/routing': op(),
+  'GET /api/admin/routing/regions': op(),
+  'GET /api/admin/routing/regions/outlines': op(),
+  'GET /api/admin/routing/regions/size': op(),
+  'GET /api/admin/routing/test': op(),
+  'POST /api/admin/routing/build': op(),
+  'PUT /api/admin/routing': op(),
+  // AGO connections: in multi mode each org owns its own (create, edit,
+  // delete and list act on the caller's org); in single mode the
+  // mutating routes stay operator-only, as before.
+  'DELETE /api/admin/import-ago/connections/:id': write({
+    params: { id: 'job:agoConnection' },
+    single: {
+      cls: 'operator-only',
+      check: 'operator',
+      params: { id: '=00000000-0000-4000-8000-000000000001' },
+    },
   }),
-  'PATCH /api/admin/import-ago/connections/:id': op({
-    params: { id: '=00000000-0000-4000-8000-000000000001' },
+  'PATCH /api/admin/import-ago/connections/:id': write({
+    params: { id: 'job:agoConnection' },
+    body: () => ({ displayName: 'renamed' }),
+    single: {
+      cls: 'operator-only',
+      check: 'operator',
+      params: { id: '=00000000-0000-4000-8000-000000000001' },
+    },
   }),
-  'POST /api/admin/import-ago/connections': op(),
+  'POST /api/admin/import-ago/connections': own({
+    body: () => ({ orgUrl: 'https://ago-new.example.test', clientId: 'client-new' }),
+    single: { cls: 'operator-only', check: 'operator' },
+  }),
   'DELETE /api/admin/security/oidc/:alias': op({ params: { alias: '=none' } }),
   'GET /api/admin/security': op(),
   'POST /api/admin/security/oidc': op(),
@@ -235,21 +296,40 @@ export const ROUTES: Record<string, RouteEntry> = {
   'GET /api/admin/housekeeping/summary': list(),
   'POST /api/admin/housekeeping/build-search-indexes': own(),
   'POST /api/admin/housekeeping/recompute-extents': own(),
-  'GET /api/admin/import-ago/connections': list(),
+  'GET /api/admin/import-ago/connections': list({
+    single: { check: 'skip', reason: 'single mode has no org boundary; rows have no owner' },
+  }),
   'GET /api/admin/import-ago/connections/:id': read({
-    params: { id: '=00000000-0000-4000-8000-000000000001' },
-    control: 'skip',
-    reason: 'no connection seeded',
+    params: { id: 'job:agoConnection' },
+    single: { check: 'skip', reason: 'single mode has no org boundary; rows have no owner' },
   }),
   'GET /api/admin/import-ago/run/:id': read({ params: { id: 'job:agoImport' } }),
-  'POST /api/admin/import-ago/oauth/start': skip(
-    'org-private',
-    'starts an outside OAuth flow; needs a connection',
-  ),
+  'POST /api/admin/import-ago/oauth/start': read({
+    body: (victim) => ({
+      connectionId: victim.jobs.agoConnection,
+      redirectUri: 'https://portal.example.test/admin/migrations/from-ago/callback',
+    }),
+    single: { check: 'skip', reason: 'single mode has no org boundary; rows have no owner' },
+  }),
   'POST /api/admin/import-ago/preview': skip('org-private', 'calls an outside portal'),
   'POST /api/admin/import-ago/run': skip('org-private', 'calls an outside portal'),
   'POST /api/admin/import-ago/run/start': skip('org-private', 'calls an outside portal'),
   'POST /api/admin/import-ago/run/:id/cancel': write({ params: { id: 'job:agoImport' } }),
+  'GET /api/admin/export-ago/jobs': list(),
+  'GET /api/admin/export-ago/jobs/:id': read({ params: { id: 'job:agoExport' } }),
+  'POST /api/admin/export-ago/jobs/:id/plan': write({ params: { id: 'job:agoExport' } }),
+  'POST /api/admin/export-ago/jobs/:id/run': write({ params: { id: 'job:agoExport' } }),
+  'POST /api/admin/export-ago/jobs/:id/cancel': write({ params: { id: 'job:agoExport' } }),
+  'POST /api/admin/export-ago/oauth/start': read({
+    body: (victim) => ({
+      connectionId: victim.jobs.agoConnection,
+      redirectUri: 'https://portal.example.test/admin/migrations/to-ago/callback',
+      categories: ['files'],
+      acknowledge: true,
+    }),
+    single: { check: 'skip', reason: 'single mode has no org boundary; rows have no owner' },
+  }),
+  'POST /api/admin/export-ago/oauth/callback': skip('org-private', 'trades a one-time code with an outside portal; the sealed state binds the org and user'),
   'GET /api/admin/jobs': list(),
   'POST /api/admin/jobs/:id/cancel': write({
     params: { id: 'job:import' },
@@ -276,6 +356,14 @@ export const ROUTES: Record<string, RouteEntry> = {
     body: () => ({ type: 'share_created', subject: 's', bodyText: 't', bodyHtml: '<p>t</p>' }),
   }),
   'GET /api/admin/users': list(),
+  'GET /api/admin/users/imported': list(),
+  'POST /api/admin/users/imported/invite': own({
+    body: () => ({ ids: [] }),
+  }),
+  'POST /api/admin/users/imported/:id/invite': write({
+    params: { id: 'user:viewer' },
+    body: () => ({ sendSetupEmail: false }),
+  }),
   'GET /api/admin/users/:id': read({ params: { id: 'user:viewer' } }),
   'GET /api/admin/users/:id/access': read({ params: { id: 'user:viewer' } }),
   'GET /api/admin/users/:id/capabilities': read({ params: { id: 'user:viewer' } }),
@@ -302,6 +390,28 @@ export const ROUTES: Record<string, RouteEntry> = {
 
   // ---------------------------------------------------------------- AI
   'POST /api/ai/build': skip('org-private', 'needs a configured AI provider (outside call)'),
+  'POST /api/ai/build/preview': skip('org-private', 'needs a configured AI provider (outside call)'),
+  'POST /api/ai/build/approve': skip(
+    'org-private',
+    'creates items from a plan checked against the caller\'s own layers; covered by ai-build specs',
+  ),
+  'POST /api/ai/revise/preview': skip('org-private', 'needs a configured AI provider (outside call)'),
+  'POST /api/ai/revise/approve': write({
+    body: (v) => ({ itemId: ids(v).map, revision: { version: 1, layers: [] }, baseUpdatedAt: 'x' }),
+    expect: [403, 404],
+    control: [400, 403],
+    reason: 'makes no model call; an empty change is refused (400) for the owner, and another org cannot reach the map',
+  }),
+  'POST /api/ai/revise/undo': write({
+    body: (v) => ({
+      itemId: ids(v).map,
+      snapshotId: '00000000-0000-4000-8000-00000000dead',
+      baseUpdatedAt: 'x',
+    }),
+    expect: [403, 404],
+    control: [400, 403],
+    reason: 'makes no model call; a snapshot that is not an AI change of this item is refused (400) for the owner, and another org cannot reach the map',
+  }),
   'POST /api/ai/draft': write({
     body: (v) => ({ itemId: ids(v).layer, instruction: 'describe' }),
     expect: [404, 503],
@@ -424,6 +534,16 @@ export const ROUTES: Record<string, RouteEntry> = {
   'POST /api/items/:id/layers/:layerId/import': write({
     query: { stagingId: '=00000000-0000-4000-8000-000000000001' },
   }),
+  // layer feeds (#871)
+  'GET /api/items/:id/layers/:layerId/feed': read(),
+  'PUT /api/items/:id/layers/:layerId/feed': write({
+    body: () => ({ url: 'https://feed.example.test/f.geojson', format: 'geojson', intervalMinutes: 60, mode: 'replace' }),
+  }),
+  'DELETE /api/items/:id/layers/:layerId/feed': write(),
+  'POST /api/items/:id/layers/:layerId/feed/run': write(),
+  'POST /api/items/:id/layers/:layerId/feed/preview': write({
+    body: () => ({ url: 'https://feed.example.test/f.geojson', format: 'geojson' }),
+  }),
   'POST /api/ingest/probe': skip('org-private', 'multipart upload of a file; no foreign id'),
   'POST /api/ingest/stage': skip('org-private', 'multipart upload of a file; no foreign id'),
   'POST /api/ingest/to-geojson': skip('org-private', 'multipart upload of a file; no foreign id'),
@@ -484,6 +604,30 @@ export const ROUTES: Record<string, RouteEntry> = {
     body: () => ({ type: 'file', title: 'B created', data: {}, access: 'private' }),
   }),
   'POST /api/items/:id/copy': write({ body: () => ({ title: 'copied' }), expect: [404] }),
+  'POST /api/items/:id/save-as-template': write({ body: () => ({ title: 'template' }), expect: [404] }),
+  'GET /api/items/:id/app-package': read({
+    params: { id: 'web_app:private' },
+    control: [400],
+    reason: 'the seeded app is not a custom app, so the owner gets 400; B must get 404 before that check',
+  }),
+  'POST /api/items/app-package/preview': own({
+    body: () => ({ package: { format: 'gratisgis-app' } }),
+    expect: [400],
+    reason: 'a file with no app is refused with 400; the check is that nothing of A is read or changed',
+  }),
+  'POST /api/items/app-package/check': own({
+    body: (v) => ({
+      dependency: { id: ids(v).layer, type: 'data_layer', title: 'Sites' },
+      itemId: ids(v).layer,
+    }),
+    expect: [404],
+    reason: "names A's layer as the item to check against; B must read it as not found",
+  }),
+  'POST /api/items/app-package/import': own({
+    body: () => ({ package: { format: 'gratisgis-app' } }),
+    expect: [400],
+    reason: 'a file with no app is refused with 400; nothing is created',
+  }),
   'PATCH /api/items/:id': write({ body: () => ({ title: 'renamed' }) }),
   'PATCH /api/items/:id/owner': write({ body: (_v, c) => ({ newOwnerId: c.users.admin.id }) }),
   'POST /api/items/:id/share': write({
@@ -550,6 +694,17 @@ export const ROUTES: Record<string, RouteEntry> = {
   'POST /api/items/:mapId/drawings/:drawingId/promote': write({
     body: () => ({ title: 'promoted' }),
   }),
+
+  // data export (#869)
+  'POST /api/org-exports': own({
+    body: () => ({ scope: 'user', formats: ['csv'] }),
+    expect: [202],
+    reason: 'queues an export of the caller\'s own org; the org is never taken from the request',
+  }),
+  'GET /api/org-exports': list(),
+  'GET /api/org-exports/:id': read({ params: { id: 'job:export' } }),
+  'POST /api/org-exports/:id/download-link': write({ params: { id: 'job:export' } }),
+  'DELETE /api/org-exports/:id': write({ params: { id: 'job:export' } }),
 
   // offline, point cloud, tile layer
   'GET /api/items/:itemId/offline-areas': read({ params: { itemId: 'map:private' } }),
@@ -708,60 +863,60 @@ export const ROUTES: Record<string, RouteEntry> = {
   // Anonymous callers get Esri's "token required" (401) for anything
   // not public, so ArcGIS Pro shows its sign-in prompt; a signed-in
   // caller who may not read it gets 404.
-  'GET /api/arcgis/rest/info': none(),
-  'GET /api/arcgis/tokens/generateToken': none({ expect: [400] }),
-  'POST /api/arcgis/tokens/generateToken': none({
+  'GET /api/geoservices/rest/info': none(),
+  'GET /api/geoservices/tokens/generateToken': none({ expect: [400] }),
+  'POST /api/geoservices/tokens/generateToken': none({
     body: () => ({ username: 'x', password: 'y' }),
     expect: [400],
   }),
-  'GET /api/arcgis/rest/services': pubList(),
-  'GET /api/arcgis/rest/services/:service/FeatureServer': pub({
+  'GET /api/geoservices/rest/services': pubList(),
+  'GET /api/geoservices/rest/services/:service/FeatureServer': pub({
     params: { service: 'data_layer:private' },
     expect: [401, 404],
   }),
-  'GET /api/arcgis/rest/services/:service/FeatureServer/layers': pub({
+  'GET /api/geoservices/rest/services/:service/FeatureServer/layers': pub({
     params: { service: 'data_layer:private' },
     expect: [401, 404],
   }),
-  'GET /api/arcgis/rest/services/:service/FeatureServer/:layer': pub({
+  'GET /api/geoservices/rest/services/:service/FeatureServer/:layer': pub({
     params: { service: 'data_layer:private', layer: '=0' },
     expect: [401, 404],
   }),
-  'GET /api/arcgis/rest/services/:service/FeatureServer/:layer/query': pub({
+  'GET /api/geoservices/rest/services/:service/FeatureServer/:layer/query': pub({
     params: { service: 'data_layer:private', layer: '=0' },
     query: { where: '=1=1', outFields: '=*' },
     expect: [401, 404],
   }),
-  'POST /api/arcgis/rest/services/:service/FeatureServer/:layer/query': pub({
+  'POST /api/geoservices/rest/services/:service/FeatureServer/:layer/query': pub({
     params: { service: 'data_layer:private', layer: '=0' },
     body: () => ({ where: '1=1', outFields: '*' }),
     expect: [401, 404],
   }),
-  'POST /api/arcgis/rest/services/:service/FeatureServer/applyEdits': pub({
+  'POST /api/geoservices/rest/services/:service/FeatureServer/applyEdits': pub({
     params: { service: 'data_layer:private' },
     body: () => ({ edits: JSON.stringify([{ id: 0, deletes: [1] }]) }),
     expect: [401, 404],
     ...NO_CONTROL('edits need a signed-in editor; the anonymous control is refused by design'),
   }),
-  'POST /api/arcgis/rest/services/:service/FeatureServer/:layer/applyEdits': pub({
+  'POST /api/geoservices/rest/services/:service/FeatureServer/:layer/applyEdits': pub({
     params: { service: 'data_layer:private', layer: '=0' },
     body: () => ({ deletes: '[1]' }),
     expect: [401, 404],
     ...NO_CONTROL('edits need a signed-in editor; the anonymous control is refused by design'),
   }),
-  'POST /api/arcgis/rest/services/:service/FeatureServer/:layer/addFeatures': pub({
+  'POST /api/geoservices/rest/services/:service/FeatureServer/:layer/addFeatures': pub({
     params: { service: 'data_layer:private', layer: '=0' },
     body: () => ({ features: '[{"attributes":{"status":"x"}}]' }),
     expect: [401, 404],
     ...NO_CONTROL('edits need a signed-in editor; the anonymous control is refused by design'),
   }),
-  'POST /api/arcgis/rest/services/:service/FeatureServer/:layer/updateFeatures': pub({
+  'POST /api/geoservices/rest/services/:service/FeatureServer/:layer/updateFeatures': pub({
     params: { service: 'data_layer:private', layer: '=0' },
     body: () => ({ features: '[{"attributes":{"OBJECTID":1,"status":"x"}}]' }),
     expect: [401, 404],
     ...NO_CONTROL('edits need a signed-in editor; the anonymous control is refused by design'),
   }),
-  'POST /api/arcgis/rest/services/:service/FeatureServer/:layer/deleteFeatures': pub({
+  'POST /api/geoservices/rest/services/:service/FeatureServer/:layer/deleteFeatures': pub({
     params: { service: 'data_layer:private', layer: '=0' },
     body: () => ({ where: '1=1' }),
     expect: [401, 404],
@@ -851,6 +1006,14 @@ export const ROUTES: Record<string, RouteEntry> = {
     control: 'skip',
     reason: 'the attachment bytes are not in storage here',
   }),
+  'GET /api/storage/private/:kind/o/:org/:key': pub({
+    params: { kind: '=feature-attachment', org: 'orgId', key: 'attachmentKey' },
+    control: 'skip',
+    reason: 'objects in this layout are probed by the storage topics',
+  }),
+  // Reads the caller's own org only; the answer to org B must hold
+  // nothing of org A's.
+  'GET /api/admin/storage-usage': list(),
   'POST /api/storage/presign-upload': own({
     body: () => ({ kind: 'item-thumb', contentType: 'image/png', sizeBytes: 10 }),
   }),
@@ -864,6 +1027,7 @@ export const ROUTES: Record<string, RouteEntry> = {
   }),
 
   // ---------------------------------------------------------------- public, signed out
+  'POST /api/public/org-finder': skip('no-tenant-data', 'answers only on the shared address app.<base>, with one reply whether or not the email matches; see src/org-finder/org-finder.spec.ts'),
   'GET /api/public/landing': pubList(),
   'GET /api/public/catalog.json': pubList(),
   'GET /api/public/embed-origins': pubList(),
@@ -954,10 +1118,25 @@ export const ROUTES: Record<string, RouteEntry> = {
   'GET /api/public/stac/search': pubList(),
   'POST /api/public/stac/search': pubList({ body: () => ({}) }),
   'POST /api/feedback': skip('no-tenant-data', 'anonymous feedback form; sends mail'),
-  'POST /api/areas-of-interest': skip('no-tenant-data', "What's Here area resolve (#796): stores a shape only, no org, reads no table"),
+  'POST /api/areas-of-interest': skip(
+    'no-tenant-data',
+    "What's Here area resolve (#796): stores a shape only and reads no table. In many-org mode the row is tagged with, and locked to, the caller's org (or the public item's); area-of-interest.pg.spec.ts covers the lock, area-of-interest.service.spec.ts the rest",
+  ),
   'POST /api/whats-here/report': skip(
     'public-by-design',
     "What's Here PDF (#796): needs Chromium. Reads each layer through items.get + featureScopeFor, or public items only when anonymous; whats-here-report.service.spec covers both",
+  ),
+  'GET /api/routing/status': skip(
+    'public-by-design',
+    'Travel time (#857): says whether routing data is built and the engine answers. Reads one install-wide setting row, no org data',
+  ),
+  'POST /api/routing/isochrone': skip(
+    'public-by-design',
+    'Travel time (#857): shapes only, drawn by the routing engine from public map data. Reads no table; the client registers the shape as an area of interest, which has its own org lock. routing.spec.ts covers the checks',
+  ),
+  'POST /api/whats-here/aggregate': skip(
+    'public-by-design',
+    "What's Here combined aggregate: the same per layer reads as the PDF (items.get + featureScopeFor when signed in, public items with the public tier clip when anonymous), one entry per layer; whats-here-report.service.spec covers both and that one unreadable layer does not stop the rest",
   ),
 
   // ---------------------------------------------------------------- users, keys, preferences
@@ -1000,6 +1179,7 @@ export const DEFAULT_PARAMS: Record<string, Ref> = {
   jobId: 'job:import',
   runId: 'job:script',
   packageId: 'job:offline',
+  exportId: 'job:export',
   areaId: '=area-1',
   z: '=0',
   x: '=0',
@@ -1012,3 +1192,81 @@ export const DEFAULT_PARAMS: Record<string, Ref> = {
 };
 
 export const OK_STATUSES = OK;
+
+// ---------------------------------------------------------------------
+// Which non-GET routes stay open while an org is `read_only` (RB-12).
+//
+// Everything that is not a plain read (GET, HEAD, OPTIONS) is refused
+// with 403 `org_read_only` unless it is listed here AND its handler
+// carries `@AllowWhenReadOnly()`. org-state-routes.spec.ts fails when
+// the two disagree, so every route is classified once, here, in review.
+// A route that only reads but is a POST because the query is in the
+// body belongs here, or a read-only org cannot use maps or ArcGIS Pro.
+//
+// Data export is open too: the org export routes (create, download
+// link, delete) are listed below.
+// ---------------------------------------------------------------------
+const READ = 'a POST that only reads (the query is in the body); a read-only org must still use maps, reports, print and ArcGIS Pro';
+const OWN = 'deleting your own data is allowed so an org can get under its limits';
+const PROFILE = 'sign-in, profile and personal settings of the person, not org data';
+const CANCEL = 'stopping a job helps the org and writes nothing new';
+const DEVICE = 'a field device reports what it holds; refusing it would hide stuck edits';
+const PRESENCE = 'viewing a map live is a read';
+const SEND_OUT = 'sending a copy of the org to ArcGIS changes none of the org content; the job rows are bookkeeping';
+const EXPORT = 'an org must always be able to take its data out, and to remove the finished export';
+
+export const ALLOWED_WHEN_READ_ONLY: Record<string, string> = {
+  'POST /api/admin/diagnostics/bundle': READ,
+  'POST /api/admin/notifications/templates/preview': READ,
+  'POST /api/admin/import-ago/preview': READ,
+  'POST /api/admin/export-ago/oauth/start': SEND_OUT,
+  'POST /api/admin/export-ago/oauth/callback': SEND_OUT,
+  'POST /api/admin/export-ago/jobs/:id/plan': SEND_OUT,
+  'POST /api/admin/export-ago/jobs/:id/run': SEND_OUT,
+  'POST /api/admin/export-ago/jobs/:id/cancel': SEND_OUT,
+  'POST /api/geocode/probe-arcgis': READ,
+  'POST /api/items/derived-layer:preview': READ,
+  'POST /api/items/app-package/preview': READ,
+  'POST /api/items/app-package/check': READ,
+  'POST /api/items/:id/report': READ,
+  'POST /api/reports/preview': READ,
+  'POST /api/items/:id/layers/:layerId/expressions/evaluate': READ,
+  'POST /api/geoservices/tokens/generateToken': READ,
+  'POST /api/geoservices/rest/services/:service/FeatureServer/:layer/query': READ,
+  'POST /api/stac/search': READ,
+  'POST /api/public/stac/search': READ,
+  'POST /api/postgis-live/:serviceItemId/features': READ,
+  'POST /api/postgis-live/:serviceItemId/probe': READ,
+  'POST /api/postgis-live/test-connection': READ,
+  'POST /api/services/probe': READ,
+  'POST /api/print/render': READ,
+  'POST /api/print/consume-render-token': READ,
+  'POST /api/print/internal/load-job': READ,
+  'POST /api/whats-here/report': READ,
+  'POST /api/routing/isochrone': READ,
+  'POST /api/whats-here/aggregate': READ,
+  'POST /api/tile-layer/check-space': READ,
+  'DELETE /api/items/:id': OWN,
+  'DELETE /api/items/:id/purge': OWN,
+  'DELETE /api/items/:id/layers/:layerId/features/:fid': OWN,
+  'DELETE /api/items/:id/layers/:layerId/features/:fid/attachments/:attId': OWN,
+  'DELETE /api/items/:id/features/:fid': OWN,
+  'PATCH /api/users/me': PROFILE,
+  'POST /api/users/me/api-keys': PROFILE,
+  'DELETE /api/users/me/api-keys/:id': PROFILE,
+  'PUT /api/users/me/notification-preferences': PROFILE,
+  'POST /api/analysis-jobs/:jobId/cancel': CANCEL,
+  'POST /api/import-jobs/:jobId/cancel': CANCEL,
+  'POST /api/scripts/runs/:runId/cancel': CANCEL,
+  'POST /api/admin/import-ago/run/:id/cancel': CANCEL,
+  'POST /api/admin/jobs/:id/cancel': CANCEL,
+  'POST /api/field/queue-manifest': DEVICE,
+  'POST /api/realtime/maps/:mapId/presence/heartbeat': PRESENCE,
+  'POST /api/realtime/maps/:mapId/presence/ticket': PRESENCE,
+  'POST /api/realtime/maps/:mapId/presence/drawings-ticket': PRESENCE,
+  'POST /api/realtime/maps/:mapId/presence/leave': PRESENCE,
+  'POST /api/org-exports': EXPORT,
+  'POST /api/org-exports/:id/download-link': EXPORT,
+  'DELETE /api/org-exports/:id': EXPORT,
+  'DELETE /api/realtime/maps/:mapId/presence/:connectionId': PRESENCE,
+};

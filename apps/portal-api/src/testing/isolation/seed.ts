@@ -87,7 +87,35 @@ export function orgId(org: OrgKey): string {
   return ORG_IDS[org];
 }
 
+/**
+ * When set, every request of `api()` names the address of an org, as
+ * the proxy would: the org of the token it carries, or the org its
+ * `?org=` names. Set by a suite that boots the app with a base domain.
+ */
+let hostBase: string | undefined;
+/** The org whose address a signed-out call uses when it names no org. */
+let defaultSlug: string | undefined;
+const slugOfToken = new Map<string, string>();
+
+export function setHostBase(base: string | undefined, anonymousSlug?: string): void {
+  hostBase = base;
+  defaultSlug = anonymousSlug;
+  if (base === undefined) slugOfToken.clear();
+}
+
+/** The address of an org under the suite's base domain. */
+export function hostOf(slug: string): string {
+  if (hostBase === undefined) throw new Error('no base domain is set');
+  return `${slug}.${hostBase}`;
+}
+
 export function tokenFor(u: Omit<FixtureUser, 'token'>, slug: string): string {
+  const token = signTestTokenFor(u, slug);
+  slugOfToken.set(token, slug);
+  return token;
+}
+
+function signTestTokenFor(u: Omit<FixtureUser, 'token'>, slug: string): string {
   return signTestToken({
     sub: u.id,
     preferred_username: u.username,
@@ -111,6 +139,10 @@ export async function api(
 ): Promise<ApiResult> {
   const headers: Record<string, string> = { ...extraHeaders };
   if (user) headers.authorization = `Bearer ${user.token}`;
+  if (hostBase !== undefined && !('x-forwarded-host' in headers)) {
+    const slug = (user && slugOfToken.get(user.token)) ?? orgNamedBy(path) ?? defaultSlug;
+    if (slug) headers['x-forwarded-host'] = hostOf(slug);
+  }
   let payload: string | undefined;
   if (body !== undefined) {
     headers['content-type'] = 'application/json';
@@ -133,6 +165,13 @@ export async function api(
     }
   }
   return { status: res.status, body: parsed, text, headers: res.headers };
+}
+
+/** The org a path names with `?org=`, for a signed-out call. */
+function orgNamedBy(path: string): string | undefined {
+  const q = path.indexOf('?');
+  if (q < 0) return undefined;
+  return new URLSearchParams(path.slice(q + 1)).get('org') ?? undefined;
 }
 
 function must<T>(r: ApiResult, what: string): T {
@@ -274,6 +313,19 @@ async function seedOrg(pool: Pool, baseUrl: string, key: OrgKey): Promise<OrgFix
     'group member',
   );
 
+  // A public group too. Only a single-org install shows it to other orgs;
+  // a hosted install hides it, which the group isolation topic checks.
+  must(
+    await api(baseUrl, admin, 'POST', '/api/groups', {
+      title: 'Open crew',
+      // No marker: a public group is public by design, in single mode
+      // to every org of the install.
+      description: 'open crew',
+      access: 'public',
+    }),
+    'public group',
+  );
+
   // One item of every type at each access level. The data layer goes
   // first so the map can point at it.
   const order = ['data_layer', ...ITEM_TYPES.filter((t) => t !== 'data_layer')];
@@ -394,6 +446,7 @@ async function seedOrg(pool: Pool, baseUrl: string, key: OrgKey): Promise<OrgFix
     const b = key1.body as { id: string; token: string };
     fx.apiKeyId = b.id;
     fx.apiKeyToken = b.token;
+    slugOfToken.set(b.token, fx.slug);
     fx.secrets.push(b.id);
   }
 
@@ -414,6 +467,25 @@ async function seedOrg(pool: Pool, baseUrl: string, key: OrgKey): Promise<OrgFix
      VALUES ($1, $2, 'succeeded', 'https://example.test', '{}'::jsonb) RETURNING id`,
     [admin.id, id],
   );
+  fx.jobs.agoExport = await ins(
+    `INSERT INTO ago_export_job (org_id, created_by, status, portal_url, target_key, target_username, consent)
+     VALUES ($1, $2, 'planned', 'https://example.test/sharing/rest', $3, 'someone', '{"categories":["files"]}'::jsonb) RETURNING id`,
+    [id, admin.id, `export-${fx.slug}.example.test|org`],
+  );
+  await pool.query(
+    `INSERT INTO ago_export_map (org_id, target_key, kind, source_id, target_id, state, fingerprint)
+     VALUES ($1, $2, 'file', $3, $4, 'done', 'fp')`,
+    [id, `export-${fx.slug}.example.test|org`, `item-${fx.slug}`, `target-${fx.slug}`],
+  );
+  // An AGO connection owned by the org (multi mode scopes these per
+  // org). The host differs per org so a leak shows in a response.
+  const agoHost = `ago-${fx.slug}.example.test`;
+  fx.jobs.agoConnection = await ins(
+    `INSERT INTO ago_oauth_connection (org_url, org_host, org_id, display_name, client_id, created_by_id)
+     VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
+    [`https://${agoHost}`, agoHost, id, `AGO ${marker(key)}`, `client-${fx.slug}`, admin.id],
+  );
+  fx.secrets.push(agoHost);
   if (map) {
     fx.jobs.offline = await ins(
       `INSERT INTO offline_package (org_id, item_id, area_id, created_by, status, bbox, min_zoom, max_zoom, source_url)
@@ -421,6 +493,20 @@ async function seedOrg(pool: Pool, baseUrl: string, key: OrgKey): Promise<OrgFix
       [id, map, admin.id],
     );
   }
+  fx.jobs.export = await ins(
+    `INSERT INTO org_export (org_id, requested_by, scope, formats, status, storage_key, size_bytes)
+     VALUES ($1, $2, 'org', ARRAY['csv'], 'ready', $3, 10) RETURNING id`,
+    [id, admin.id, `org-export/o/${id}/${randomUUID()}`],
+  );
+  // A layer feed owned by the org (#871). The host differs per org so a
+  // leak shows in a response.
+  const feedHost = `feed-${fx.slug}.example.test`;
+  fx.jobs.feed = await ins(
+    `INSERT INTO feed_refresh (org_id, item_id, layer_id, created_by, url, format, interval_minutes, mode, next_run_at)
+     VALUES ($1, $2, $3, $4, $5, 'geojson', 60, 'replace', now()) RETURNING id`,
+    [id, layer, LAYER_ID, admin.id, `https://${feedHost}/f.geojson`],
+  );
+  fx.secrets.push(feedHost);
   const script = fx.items['script:private'];
   if (script) {
     fx.jobs.script = await ins(
@@ -446,6 +532,83 @@ async function seedOrg(pool: Pool, baseUrl: string, key: OrgKey): Promise<OrgFix
     ],
   );
   fx.secrets.push(fx.attachmentId);
+  // The attachment's key is in the older layout, with no org in it. As
+  // after the usage backfill, the ledger records which org owns it;
+  // with many organizations that row is what lets its owner read it.
+  await ins(
+    `INSERT INTO storage_object (key, org_id, kind, bytes, item_id)
+     VALUES ($1, $2, 'feature-attachment', 5, $3) RETURNING key AS id`,
+    [`feature-attachment/${fx.attachmentKey}`, id, layer],
+  );
+  // One row of every other table that carries an org id, so a list or
+  // lookup probe on it cannot pass because the table is empty (see
+  // seed-coverage.ts). The values are inert placeholders.
+  const form = fx.items['form:private'];
+  const rows: Array<[string, unknown[]]> = [
+    [
+      `INSERT INTO org_ai_provider (org_id, provider, model, encrypted_secret, encrypted_secret_iv, updated_by)
+       VALUES ($1, 'openai', 'seed-model', 'seed-not-a-secret', 'seed-iv', $2)`,
+      [id, admin.id],
+    ],
+    [`INSERT INTO ai_usage_daily (org_id, user_id, day, calls) VALUES ($1, $2, current_date, 1)`, [id, admin.id]],
+    [`INSERT INTO storage_reservation (id, org_id, bytes, purpose) VALUES (gen_random_uuid(), $1, 1, 'seed')`, [id]],
+    [`INSERT INTO org_storage_usage (org_id) VALUES ($1) ON CONFLICT (org_id) DO NOTHING`, [id]],
+    [
+      `INSERT INTO layer_storage_usage (item_id, layer_key, org_id) VALUES ($1, $2, $3)
+       ON CONFLICT (item_id, layer_key) DO NOTHING`,
+      [layer, LAYER_ID, id],
+    ],
+    [`INSERT INTO search_index_build (org_id, status) VALUES ($1, 'succeeded')`, [id]],
+    [
+      `INSERT INTO notification_template (org_id, type, channel, subject, body_text, body_html)
+       VALUES ($1, 'share-created', 'email', 'seed', 'seed', '<p>seed</p>')`,
+      [id],
+    ],
+    [
+      `INSERT INTO map_icon_upload (storage_key, storage_url, label, file_name, size_bytes, org_id, created_by)
+       VALUES ($1, '/seed', 'seed', 'seed.png', 1, $2, $3)`,
+      [`map-icon/${randomUUID()}`, id, admin.id],
+    ],
+    [`INSERT INTO feedback (id, message, org_id, user_id) VALUES (gen_random_uuid(), 'seed feedback', $1, $2)`, [id, admin.id]],
+    [`INSERT INTO org_provisioning (org_id, step, status) VALUES ($1, 'seed', 'done')`, [id]],
+    [`INSERT INTO org_entitlement (org_id) VALUES ($1) ON CONFLICT (org_id) DO NOTHING`, [id]],
+    [`INSERT INTO org_import (org_id, source_hash, state) VALUES ($1, 'seed', 'complete')`, [id]],
+    [
+      `INSERT INTO org_import_key (import_id, org_id, key)
+       VALUES ((SELECT id FROM org_import WHERE org_id = $1 LIMIT 1), $1, $2)`,
+      [id, `seed-${randomUUID()}`],
+    ],
+    [
+      `INSERT INTO org_storage_hold (org_id, key, bytes, expires_at) VALUES ($1, $2, 1, now() + interval '1 day')`,
+      [id, `seed-${randomUUID()}`],
+    ],
+    [`INSERT INTO org_usage_event (org_id, threshold, used_bytes, limit_bytes) VALUES ($1, 80, 1, 1)`, [id]],
+    [
+      `INSERT INTO area_of_interest (id, org_id, geom, square_meters, bytes)
+       VALUES ($1, $2, ST_GeomFromText('POINT(0 0)', 4326), 0, 32)`,
+      [randomUUID().replace(/-/g, ''), id],
+    ],
+    [
+      `INSERT INTO operator_request (key, action, request_hash, status, org_id)
+       VALUES ($1, 'seed', 'seed', 'done', $2)`,
+      [`seed-${randomUUID()}`, id],
+    ],
+  ];
+  if (form) {
+    rows.push([
+      `INSERT INTO form_submission (form_id, org_id, client_id, schema_version, response, submitted_by, captured_at)
+       VALUES ($1, $2, $3, 1, '{}'::jsonb, $4, now())`,
+      [form, id, randomUUID(), admin.id],
+    ]);
+  }
+  for (const [sql, params] of rows) await pool.query(sql, params);
+  // The ledger has been filled once, as after the first fill on a
+  // real install, so the strict rule for older keys applies.
+  await ins(
+    `INSERT INTO system_setting (key, value) VALUES ('storage_usage.ledger_filled', '{"at":"seed"}'::jsonb)
+     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value RETURNING key AS id`,
+    [],
+  );
   fx.notificationId = await ins(
     `INSERT INTO notification (user_id, type, payload, channel, address, status)
      VALUES ($1, 'share-created', $2::jsonb, 'email', $3, 'sent') RETURNING id`,

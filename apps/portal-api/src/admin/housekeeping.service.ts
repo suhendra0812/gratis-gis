@@ -4,6 +4,7 @@ import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { ItemType, Prisma } from '@prisma/client';
 
+import { runAsSystem } from '../common/tenant-context.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { readV3Layers } from '../data-layer/read-v3-layers.js';
 import { itemBbox, mayUseExtentOf } from '../items/item-bbox.js';
@@ -31,6 +32,7 @@ import {
   type DanglingRefCandidate,
 } from './dangling-refs.js';
 import { StorageService } from '../storage/storage.service.js';
+import { STORAGE_KEY_REF_PATTERN, systemOwner } from '../storage/object-keys.js';
 
 /**
  * Heuristics-based analytics for the /admin/housekeeping page.
@@ -120,15 +122,8 @@ export type StaleCandidate = {
   lastUsageAt: Date | null;
 };
 
-/**
- * Storage keys embedded in JSON text, for the orphan sweep's reference
- * scan. Postgres runs it with regexp_matches; the syntax is shared with
- * JavaScript so the spec can exercise it. Raster map icons (#686)
- * carry a `.png` suffix after the UUID, and a style references them by
- * that full key, so the suffix is captured for map-icon only.
- */
-export const STORAGE_KEY_REF_PATTERN =
-  '((?:feature-attachment|item-file|item-tile-layer|item-point-cloud)/[0-9a-fA-F-]{36}|map-icon/[0-9a-fA-F-]{36}(?:\\.png)?)';
+// The key pattern lives with the key rules so the usage reconcile shares it.
+export { STORAGE_KEY_REF_PATTERN };
 
 @Injectable()
 export class HousekeepingService {
@@ -368,7 +363,7 @@ export class HousekeepingService {
   ): Promise<DanglingRefCandidate[]> {
     const out: DanglingRefCandidate[] = [];
 
-    const org = await this.prisma.organization.findUnique({
+    const org = await this.prisma.organization.findFirst({
       where: { id: orgId },
       select: { landingFeaturedItemIds: true },
     });
@@ -1352,7 +1347,14 @@ export class HousekeepingService {
    * owns it: the bucket is instance-global, so the reference scan
    * must be too.
    */
-  private async referencedStorageKeys(): Promise<Set<string>> {
+  private referencedStorageKeys(): Promise<Set<string>> {
+    // System work: the scan reads every org's rows, and under the
+    // database lock an org-scoped read would miss other orgs' files and
+    // let the sweep delete them.
+    return runAsSystem('housekeeping:orphan-scan', () => this.readReferencedStorageKeys());
+  }
+
+  private async readReferencedStorageKeys(): Promise<Set<string>> {
     const referenced = new Set<string>();
 
     const [attachments, icons, storageRefs, offlinePackages] =
@@ -1436,7 +1438,10 @@ export class HousekeepingService {
     try {
       referenced = await this.referencedStorageKeys();
       for (const prefix of HousekeepingService.ORPHAN_SWEEP_PREFIXES) {
-        const objects = await this.storage.listObjectsUnder(`${prefix}/`);
+        const objects = await this.storage.listObjectsUnder(
+          `${prefix}/`,
+          systemOwner('housekeeping:orphan-sweep'),
+        );
         let orphanCount = 0;
         let orphanBytes = 0;
         for (const obj of objects) {
@@ -1523,7 +1528,10 @@ export class HousekeepingService {
     let freedBytes = 0;
     let failedCount = 0;
     for (const orphan of collected.orphans) {
-      const ok = await this.storage.deleteObject(orphan.key);
+      const ok = await this.storage.deleteObject(
+        orphan.key,
+        systemOwner('housekeeping:orphan-sweep'),
+      );
       if (ok) {
         deletedCount += 1;
         freedBytes += orphan.sizeBytes;
@@ -1660,7 +1668,7 @@ export class HousekeepingService {
       // Skip the write when the value didn't change (saves a write
       // amplification round on every recompute even when nothing
       // moved). Compare element-by-element since [] !== [] in JS.
-      const existing = await this.prisma.item.findUnique({
+      const existing = await this.prisma.item.findFirst({
         where: { id: it.id },
         select: { bbox: true },
       });

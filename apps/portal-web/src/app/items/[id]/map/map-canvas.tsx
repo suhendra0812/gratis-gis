@@ -50,6 +50,7 @@ import {
   syncDrawings,
 } from '@/lib/drawings-overlay';
 import { ensureMapLibreWorker } from '@/lib/maplibre-runtime';
+import { retryRateLimitedTiles } from '@/lib/tile-retry';
 import { t } from '@/lib/i18n';
 import { getCachedUserName } from '@/lib/user-name-cache';
 import { formatBytes } from '@/lib/format-bytes';
@@ -978,6 +979,10 @@ export const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(
     m.on('styledata', kickLoadIfReady);
     kickLoadIfReady();
 
+    // #868: a tile the API refused with 429 is asked for again later
+    // instead of staying blank until the next pan.
+    const stopTileRetry = retryRateLimitedTiles(m);
+
     mapRef.current = m;
     // Notify the parent that the map is ready, so callers like the
     // Editor runtime can mount draw overlays (terra-draw) on the
@@ -988,6 +993,7 @@ export const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(
       cancelled = true;
       onMapReadyRef.current?.(null);
       m.off('move', onProjectMove);
+      stopTileRetry();
       // #179: stop point-cloud streaming + drop the control before
       // the map dies so in-flight node fetches don't land on a
       // removed instance.
@@ -4911,7 +4917,7 @@ export function zoomToGeometry(m: maplibregl.Map, g: GeoJSON.Geometry) {
  *
  * Values are HTML-escaped because they're user-provided data.
  */
-function renderPopupHtml(
+export function renderPopupHtml(
   layer: MapLayer,
   props: Record<string, unknown>,
   locale: SupportedLocale = DEFAULT_LOCALE,

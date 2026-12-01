@@ -18,11 +18,16 @@ import type { Response } from 'express';
 import { IsIn, IsString } from 'class-validator';
 
 import { AdminGuard } from '../admin/admin.guard.js';
+import { RunAsSystem } from '../common/tenant-context.js';
 import { OperatorOrgGuard } from '../backup/operator-org.js';
 import { CurrentUser } from '../auth/current-user.decorator.js';
 import type { AuthUser } from '../auth/auth-sync.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { StorageService } from '../storage/storage.service.js';
+import { systemOwner } from '../storage/object-keys.js';
+
+/** Feedback triage is install-wide, behind the operator check. */
+const FEEDBACK_TRIAGE = systemOwner('feedback-triage');
 
 const STATUSES = ['new', 'handled', 'spam'] as const;
 type FeedbackStatusValue = (typeof STATUSES)[number];
@@ -41,7 +46,9 @@ class UpdateFeedbackDto {
  *
  * Feedback is install-wide: anonymous reports carry no organization,
  * and signed-in reports from every organization land in one table.
- * Only admins of the operator organization triage it.
+ * Only admins of the operator organization triage it. Every handler
+ * runs as system work: the rows belong to many orgs and to none, so
+ * the database lock would show an org's admin only that org's rows.
  */
 @ApiTags('admin')
 @ApiBearerAuth()
@@ -61,6 +68,7 @@ export class FeedbackAdminController {
    * no-drift guarantee that matters on a million-row feature layer.
    */
   @Get()
+  @RunAsSystem('feedback-triage')
   async list(
     @Query('status') status?: string,
     @Query('limit') limitRaw?: string,
@@ -129,14 +137,15 @@ export class FeedbackAdminController {
    * without the admin check this route applies.
    */
   @Get(':id/screenshot')
+  @RunAsSystem('feedback-triage')
   async screenshot(@Param('id') id: string, @Res() res: Response) {
-    const row = await this.prisma.feedback.findUnique({
+    const row = await this.prisma.feedback.findFirst({
       where: { id },
       select: { screenshotKey: true },
     });
     if (!row?.screenshotKey) throw new NotFoundException('No screenshot.');
 
-    const upstream = await this.storage.streamObject(row.screenshotKey);
+    const upstream = await this.storage.streamObject(row.screenshotKey, FEEDBACK_TRIAGE);
     if (upstream.contentType) res.setHeader('content-type', upstream.contentType);
     if (upstream.contentLength !== undefined) {
       res.setHeader('content-length', String(upstream.contentLength));
@@ -156,12 +165,13 @@ export class FeedbackAdminController {
   }
 
   @Patch(':id')
+  @RunAsSystem('feedback-triage')
   async update(
     @CurrentUser() user: AuthUser,
     @Param('id') id: string,
     @Body() dto: UpdateFeedbackDto,
   ) {
-    const existing = await this.prisma.feedback.findUnique({
+    const existing = await this.prisma.feedback.findFirst({
       where: { id },
       select: { id: true },
     });
@@ -188,8 +198,9 @@ export class FeedbackAdminController {
    * in the table it was meant to be purged from.
    */
   @Delete(':id')
+  @RunAsSystem('feedback-triage')
   async remove(@Param('id') id: string) {
-    const row = await this.prisma.feedback.findUnique({
+    const row = await this.prisma.feedback.findFirst({
       where: { id },
       select: { id: true, screenshotKey: true },
     });
@@ -197,7 +208,7 @@ export class FeedbackAdminController {
 
     if (row.screenshotKey) {
       try {
-        await this.storage.deleteObject(row.screenshotKey);
+        await this.storage.deleteObject(row.screenshotKey, FEEDBACK_TRIAGE);
       } catch {
         // An orphaned object is worth less than a blocked delete:
         // the admin asked for the row to go, so it goes. The object

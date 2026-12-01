@@ -11,6 +11,7 @@ import {
 import { Reflector } from '@nestjs/core';
 import { AuthGuard } from '@nestjs/passport';
 import { IS_PUBLIC_KEY } from './public.decorator.js';
+import { OPERATOR_API_KEY } from '../common/operator-api.js';
 import { isReadOnlySafeMethod, looksLikeApiKey } from './api-key-token.js';
 import { ApiKeyService } from './api-key.service.js';
 import { presentedEsriToken } from './esri-token.js';
@@ -22,6 +23,7 @@ import {
   type PrintReadableRule,
 } from './print-readable.decorator.js';
 import { runAsSystem } from '../common/tenant-context.js';
+import { currentHost, hostRoutingEnabled, orgBaseUrl } from '../common/tenant-host.js';
 
 /**
  * JWT auth guard with proper @Public() semantics.
@@ -56,6 +58,45 @@ export class JwtAuthGuard extends AuthGuard('jwt') {
   }
 
   override async canActivate(ctx: ExecutionContext): Promise<boolean> {
+    const allowed = await this.authenticate(ctx);
+    if (allowed) this.assertCallerBelongsToHost(ctx);
+    return allowed;
+  }
+
+  /**
+   * On an install that routes by address, the person (or key, or
+   * token) must belong to the org the address names. A credential of
+   * another org is refused with 401, on every route and for every
+   * kind of credential, a public route included: it is never quietly
+   * treated as signed out. The answer carries the address the person
+   * should use, which is their own org's.
+   */
+  private assertCallerBelongsToHost(ctx: ExecutionContext): void {
+    const host = currentHost();
+    if (host === undefined) return;
+    const req = ctx.switchToHttp().getRequest<{ user?: { orgSlug?: unknown } | null }>();
+    const user = req.user;
+    if (user === null || user === undefined) return;
+    if (user.orgSlug === host.slug) return;
+    throw new UnauthorizedException({
+      statusCode: 401,
+      code: 'org_mismatch',
+      message: 'You are signed in to a different organization.',
+      hostOrg: host.slug,
+      ...(typeof user.orgSlug === 'string' ? { signedInOrg: user.orgSlug } : {}),
+      ...(typeof user.orgSlug === 'string' && hostRoutingEnabled()
+        ? { signedInOrgUrl: orgBaseUrl(user.orgSlug) }
+        : {}),
+    });
+  }
+
+  private async authenticate(ctx: ExecutionContext): Promise<boolean> {
+    // The operator interface has its own credential and its own guard.
+    // Nothing here may read or reject the Authorization header there.
+    const handlerClass = typeof ctx.getClass === 'function' ? ctx.getClass() : undefined;
+    if (handlerClass && Reflect.getMetadata(OPERATOR_API_KEY, handlerClass) === true) {
+      return true;
+    }
     const isPublic = this.reflector.getAllAndOverride<boolean>(IS_PUBLIC_KEY, [
       ctx.getHandler(),
       ctx.getClass(),
@@ -77,7 +118,7 @@ export class JwtAuthGuard extends AuthGuard('jwt') {
         user?: unknown;
         esriTokenInvalid?: boolean;
       }>();
-      if (typeof req.path === 'string' && req.path.startsWith('/api/arcgis/')) {
+      if (typeof req.path === 'string' && req.path.startsWith('/api/geoservices/')) {
         const token = presentedEsriToken(req);
         if (token !== undefined) {
           const tokens = this.esriTokens;

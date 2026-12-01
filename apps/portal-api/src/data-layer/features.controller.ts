@@ -48,6 +48,7 @@ import {
 } from '../engine/tile-cache.service.js';
 import { requestAbortSignal } from '../common/request-signal.js';
 import { parseIntEnv } from '../common/env.js';
+import { OrgSlots } from '../common/org-slots.js';
 import { onceDrain, streamFeatureCollection } from './feature-stream.js';
 import {
   parseAggregateQuery,
@@ -101,7 +102,11 @@ import {
   parseDeltaLimit,
   parseSinceParam,
 } from './layer-delta.js';
-import { parsePagingParams, unpagedFeatureReadAllowed } from './feature-paging.js';
+import {
+  featureStreamBudget,
+  parsePagingParams,
+  unpagedFeatureReadAllowed,
+} from './feature-paging.js';
 import { writeGeoParquetExport } from './geoparquet-export.js';
 import { deriveExportFields } from './export-fields.js';
 import { DuckDbUnavailableError } from '../ingest/parquet-reader.js';
@@ -118,6 +123,8 @@ import {
   tileCacheControl,
   tileJsonBase,
 } from './tile-settings.js';
+import { TileThrottle } from '../common/tile-throttle.js';
+import { AllowWhenReadOnly } from '../org-state/allow-when.decorator.js';
 
 class AppendFeatureDto {
   @IsOptional() @IsString() globalId?: string;
@@ -202,6 +209,7 @@ const GEOPARQUET_EXPORT_SLOTS = parseIntEnv('GEOPARQUET_EXPORT_CONCURRENCY', 2, 
   min: 1,
 });
 let geoParquetExportsRunning = 0;
+const geoParquetOrgSlots = new OrgSlots(GEOPARQUET_EXPORT_SLOTS);
 
 /** Stop pulling batches once the client has gone, so the walk and the
  *  DuckDB build do not run on for nobody. Breaking out of the loop
@@ -397,6 +405,7 @@ export class DataLayerFeaturesController {
     await streamFeatureCollection(
       res,
       this.v3.iterateFeatures(itemId, layerId, iterOpts),
+      featureStreamBudget('signed-in'),
     );
   }
 
@@ -613,6 +622,7 @@ export class DataLayerFeaturesController {
    * and this is the convention every tile server (pg_tileserv,
    * martin, vector tile spec) follows.
    */
+  @TileThrottle()
   @Get('tile/:z/:x/:y.mvt')
   async tile(
     @Req() req: Request,
@@ -1012,7 +1022,9 @@ export class DataLayerFeaturesController {
     // NULL, a confidently wrong zero on the dashboard.
     for (const name of [
       ...parsed.groupBy,
-      ...parsed.aggs.map((a) => a.field).filter((f): f is string => !!f),
+      ...parsed.aggs
+        .flatMap((a) => [a.field, a.weight])
+        .filter((f): f is string => !!f),
       // Filter fields get the same treatment. A predicate on a
       // misspelled column matches nothing, and "0 of 625" reads as a
       // finding rather than as a typo.
@@ -1591,7 +1603,15 @@ export class DataLayerFeaturesController {
         HttpStatus.TOO_MANY_REQUESTS,
       );
     }
+    if (geoParquetOrgSlots.atShare(user.orgId)) {
+      res.setHeader('Retry-After', '30');
+      throw new HttpException(
+        'Your organization has its share of exports running. Try again in a minute.',
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
     geoParquetExportsRunning += 1;
+    geoParquetOrgSlots.take(user.orgId);
 
     // mkdtemp: atomic + 0700, same rationale as the ingest temp
     // dirs (CodeQL js/insecure-temporary-file).
@@ -1641,6 +1661,7 @@ export class DataLayerFeaturesController {
       }
     } finally {
       geoParquetExportsRunning -= 1;
+      geoParquetOrgSlots.release(user.orgId);
       if (workDir) {
         await rm(workDir, { recursive: true, force: true }).catch(() => {
           // Best-effort cleanup; a leaked temp dir is not worth
@@ -1872,19 +1893,19 @@ export class DataLayerFeaturesController {
     creator: AuthUser;
   }): Promise<void> {
     try {
-      const editor = await this.prisma.item.findUnique({
+      const editor = await this.prisma.item.findFirst({
         where: { id: args.editorId },
         select: { id: true, title: true, ownerId: true, type: true, data: true },
       });
       // #258: accept both legacy type='editor' and migrated
       // type='web_app' + data.template='editor'.
       if (!editor || !isEditorItem(editor)) return;
-      const dataLayer = await this.prisma.item.findUnique({
+      const dataLayer = await this.prisma.item.findFirst({
         where: { id: args.dataLayerId },
         select: { title: true },
       });
       const dataLayerTitle = dataLayer?.title ?? args.layerKey;
-      const creatorRow = await this.prisma.user.findUnique({
+      const creatorRow = await this.prisma.user.findFirst({
         where: { id: args.creator.id },
         select: { fullName: true, username: true },
       });
@@ -1975,12 +1996,12 @@ export class DataLayerFeaturesController {
         args.dataLayerId,
       );
       if (!dc) return;
-      const dataLayer = await this.prisma.item.findUnique({
+      const dataLayer = await this.prisma.item.findFirst({
         where: { id: args.dataLayerId },
         select: { title: true },
       });
       const dataLayerTitle = dataLayer?.title ?? args.layerKey;
-      const creatorRow = await this.prisma.user.findUnique({
+      const creatorRow = await this.prisma.user.findFirst({
         where: { id: args.creator.id },
         select: { fullName: true, username: true },
       });
@@ -2114,6 +2135,7 @@ export class DataLayerFeaturesController {
   }
 
   @Delete('features/:fid')
+  @AllowWhenReadOnly()
   async remove(
     @CurrentUser() user: AuthUser,
     @Param('id') itemId: string,

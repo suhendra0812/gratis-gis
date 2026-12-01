@@ -53,6 +53,7 @@ import {
   stagingDiskPath,
 } from './ingest-staging.service.js';
 import { ResourceQuotaService } from '../admin/resource-quota.service.js';
+import { StorageQuotaService } from '../storage/storage-quota.service.js';
 import { CopyWriter } from '../engine/copy-writer.js';
 import {
   INGEST_COLLECT_UPLOAD,
@@ -121,6 +122,7 @@ export class IngestController {
     private readonly staging: IngestStagingService,
     @Optional() private readonly quota?: ResourceQuotaService,
     @Optional() private readonly uploads?: IngestUploadService,
+    @Optional() private readonly storageQuota?: StorageQuotaService,
   ) {}
 
   private requireImportCapability(user: AuthUser): void {
@@ -360,7 +362,7 @@ export class IngestController {
     @Body() body: StartIngestUploadDto,
   ) {
     this.requireImportCapability(user);
-    return this.uploadService().start(user.id, body.fileName, body.sizeBytes);
+    return this.uploadService().start(user.id, user.orgId, body.fileName, body.sizeBytes);
   }
 
   /** Presigned part URLs, at most 100 per call. */
@@ -739,6 +741,11 @@ export class IngestController {
           );
         };
       }
+      // The org's storage limit: refuse before anything is written when
+      // the file is more than is left. The stored size is estimated by
+      // the source size; a layer that turns out larger is finished and
+      // the org is then over its limit until it frees space.
+      await this.storageQuota?.assertRoom(user.orgId, provenanceSizeBytes);
       const quotaPurpose = stagingId ?? `direct-${randomUUID()}`;
       if (!stagingId) {
         await this.quota?.reserve(
@@ -835,7 +842,7 @@ export class IngestController {
             itemId,
             layer.id,
           );
-          const writer = new CopyWriter(databaseUrl);
+          const writer = new CopyWriter(databaseUrl, { orgId: user.orgId });
           let copyClosed = false;
           try {
             await writer.begin();
@@ -912,7 +919,7 @@ export class IngestController {
         // import used to leave it stale. Before the bbox read, which
         // re-reads the item, same order as the worker.
         await this.dataLayerTables.stampFeatureCounts(itemId);
-        const fresh = await this.prisma.item.findUnique({
+        const fresh = await this.prisma.item.findFirst({
           where: { id: itemId },
           select: { data: true },
         });

@@ -7,6 +7,7 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import { KeycloakAdminService, type KeycloakUserRep } from './keycloak-admin.service.js';
 import { disableLocalAccount, enableLocalAccount } from '../auth/account-disable.js';
 import { isMultiTenant } from '../common/tenancy.js';
+import { runAsSystem } from '../common/tenant-context.js';
 
 /**
  * Eager Keycloak -> Prisma user mirror.
@@ -67,7 +68,7 @@ export class KeycloakSyncService implements OnApplicationBootstrap {
    * pick the work back up.
    */
   onApplicationBootstrap(): void {
-    void this.reconcileAll().catch((err) => {
+    void runAsSystem('boot:keycloak-reconcile', () => this.reconcileAll()).catch((err) => {
       this.log.warn(`boot reconcile threw: ${err instanceof Error ? err.message : String(err)}`);
     });
   }
@@ -104,7 +105,12 @@ export class KeycloakSyncService implements OnApplicationBootstrap {
    * Throws nothing on the happy path; on Keycloak failure returns
    * `skipped: true` and logs.
    */
-  async reconcileAll(): Promise<{
+  reconcileAll(): ReturnType<KeycloakSyncService['reconcileAllInContext']> {
+    // Sees every org's users and every org row: system work, whoever calls.
+    return runAsSystem('keycloak-reconcile', () => this.reconcileAllInContext());
+  }
+
+  private async reconcileAllInContext(): Promise<{
     skipped: boolean;
     pagesScanned: number;
     realmUsersSeen: number;
@@ -391,6 +397,9 @@ export class KeycloakSyncService implements OnApplicationBootstrap {
         where: {
           orgId,
           deletedAt: null,
+          // An imported person who has not been invited has no realm
+          // account yet. That is not "removed from the realm".
+          pendingInviteAt: null,
         },
         select: { id: true, username: true },
       });

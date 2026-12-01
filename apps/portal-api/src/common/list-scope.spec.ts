@@ -1,15 +1,22 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { NotFoundException } from '@nestjs/common';
 
+import { orgQueryRaw } from '../testing/org-lookup-fake.js';
 import { ownOrgListScope, publicListScope, scopedWhere } from './list-scope.js';
 import { resetTenancyModeForTests } from './tenancy.js';
 
 const ORG_A = '1a000000-0000-4000-8000-00000000000a';
 
-function prismaWith(org: { id: string; slug: string; name: string } | null) {
-  const findUnique = jest.fn(async () => org);
+function prismaWith(org: { id?: string; slug?: string; name?: string; state?: string } | null) {
   const findFirst = jest.fn(async () => org);
-  return { prisma: { organization: { findUnique, findFirst } } as never, findUnique, findFirst };
+  // Multi mode reads the org through a database function; both ways
+  // count as one lookup.
+  const raw = orgQueryRaw(() => org);
+  const queryRaw = jest.fn(async (q: never) => {
+    findFirst();
+    return raw(q);
+  });
+  return { prisma: { organization: { findFirst }, $queryRaw: queryRaw } as never, findFirst };
 }
 
 describe('list scope', () => {
@@ -73,7 +80,8 @@ describe('list scope', () => {
         setMode(mode);
         const org = { id: ORG_A, slug: 'a', name: 'Org A' };
         const { prisma } = prismaWith(org);
-        await expect(publicListScope(prisma, { slug: 'a' })).resolves.toEqual({
+        // Multi mode returns the public fields of the org, a superset of these.
+        await expect(publicListScope(prisma, { slug: 'a' })).resolves.toMatchObject({
           org,
           scope: { orgId: ORG_A },
           slug: 'a',
@@ -89,18 +97,44 @@ describe('list scope', () => {
       );
     });
 
-    it('an org id limits without a lookup; a malformed one counts as none', async () => {
+    it('an org id limits; in multi mode it reads the org state, and a malformed id counts as none', async () => {
       setMode('multi');
-      const { prisma, findUnique } = prismaWith(null);
+      const { prisma, findFirst } = prismaWith({ state: 'active' } as never);
       await expect(publicListScope(prisma, { orgId: ORG_A })).resolves.toEqual({
         org: null,
         scope: { orgId: ORG_A },
         slug: undefined,
       });
-      expect(findUnique).not.toHaveBeenCalled();
+      expect(findFirst).toHaveBeenCalledTimes(1);
       await expect(publicListScope(prisma, { orgId: 'x' })).rejects.toBeInstanceOf(
         NotFoundException,
       );
+    });
+
+    it.each(['suspended', 'provisioning', 'deleting'])(
+      'multi mode: an org id of a %s org reads as not found',
+      async (state) => {
+        setMode('multi');
+        const { prisma } = prismaWith({ state });
+        await expect(publicListScope(prisma, { orgId: ORG_A })).rejects.toBeInstanceOf(
+          NotFoundException,
+        );
+      },
+    );
+
+    it('multi mode: a read-only org id still lists its public items', async () => {
+      setMode('multi');
+      const { prisma } = prismaWith({ state: 'read_only' });
+      await expect(publicListScope(prisma, { orgId: ORG_A })).resolves.toMatchObject({
+        scope: { orgId: ORG_A },
+      });
+    });
+
+    it('single mode: an org id needs no lookup', async () => {
+      setMode('single');
+      const { prisma, findFirst } = prismaWith(null);
+      await publicListScope(prisma, { orgId: ORG_A });
+      expect(findFirst).not.toHaveBeenCalled();
     });
   });
 });

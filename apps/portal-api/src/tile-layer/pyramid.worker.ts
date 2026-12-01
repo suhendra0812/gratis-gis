@@ -6,15 +6,17 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { Readable } from 'node:stream';
-import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger, OnModuleInit, Optional } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import type { TileLayerData, ISODateString } from '@gratis-gis/shared-types';
 import { isTileLayerData } from '@gratis-gis/shared-types';
 
 import { PrismaService } from '../prisma/prisma.service.js';
 import { StorageService } from '../storage/storage.service.js';
+import { StorageQuotaService } from '../storage/storage-quota.service.js';
 import { isOwnStorageUrl, storageBasesFromEnv } from './pyramid-storage-url.js';
 import { runAsOrg, runAsSystem } from '../common/tenant-context.js';
+import { isMultiTenant } from '../common/tenancy.js';
 
 /**
  * Background worker that builds a PMTiles raster pyramid from
@@ -97,6 +99,7 @@ export class TileLayerPyramidWorker implements OnModuleInit {
   constructor(
     private readonly prisma: PrismaService,
     private readonly storage: StorageService,
+    @Optional() private readonly quota?: StorageQuotaService,
   ) {
     const sec = Number(process.env['PYRAMID_CMD_TIMEOUT_SEC'] ?? '');
     this.cmdTimeoutMs =
@@ -225,6 +228,9 @@ export class TileLayerPyramidWorker implements OnModuleInit {
         WHERE type = 'tile-layer'::"ItemType"
           AND "data_json"->>'processingState' = 'cog-ready'
           AND ("deleted_at" IS NULL)
+          AND (${!isMultiTenant()}::boolean OR "org_id" IN (
+            SELECT id FROM "organization" WHERE state IN ('trial', 'active')
+          ))
         ORDER BY ("data_json"->>'uploadedAt') ASC NULLS LAST
         LIMIT 1
         FOR UPDATE SKIP LOCKED
@@ -276,9 +282,12 @@ export class TileLayerPyramidWorker implements OnModuleInit {
    */
   private async buildPyramid(claim: {
     itemId: string;
+    orgId: string;
     data: TileLayerData;
   }): Promise<void> {
     const { itemId, data } = claim;
+    // The item's objects, read and written, belong to its org.
+    const owner = { orgId: claim.orgId };
     // Ownership token for terminal stamps (#232 race with mosaic
     // rebuild): only patch if the item is still 'tiling' with the
     // same COG key we claimed.
@@ -320,6 +329,10 @@ export class TileLayerPyramidWorker implements OnModuleInit {
       this.log.log(
         `Building pyramid for item ${itemId} (zoom 0-${maxZoom})`,
       );
+      // The pyramid is stored next to its source. Refuse before any
+      // work when the org's storage has no room for that estimate; a
+      // pyramid that turns out larger is still finished, never deleted.
+      await this.quota?.assertRoom(claim.orgId, Number(data.sizeBytes) || 0);
 
       // Download the COG to local scratch.  The GDAL steps need a
       // local input path.  Prefer the storage KEY through the S3
@@ -331,7 +344,7 @@ export class TileLayerPyramidWorker implements OnModuleInit {
       // legacy rows that predate the key fields and still carry
       // an absolute MinIO URL.
       if (data.cogStorageKey) {
-        await this.storage.streamObjectToDisk(data.cogStorageKey, cogPath);
+        await this.storage.streamObjectToDisk(data.cogStorageKey, owner, cogPath);
       } else {
         await this.downloadTo(data.cogStorageUrl!, cogPath);
       }
@@ -478,8 +491,10 @@ export class TileLayerPyramidWorker implements OnModuleInit {
       // source per the design.
       const uploaded = await this.storage.uploadLocalFile(
         'item-tile-layer',
+        owner,
         pmtilesPath,
         'application/octet-stream',
+        { itemId },
       );
 
       // Patch the item.  storageKey + storageUrl flip to the new

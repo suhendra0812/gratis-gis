@@ -35,6 +35,7 @@ import {
   PUBLIC_TIER_SELECT,
   publicTierGeoLimit,
 } from '../public-geo-limit.js';
+import { TileThrottle } from '../../common/tile-throttle.js';
 
 /**
  * OGC API - Tiles Part 1 Core for the publicly-shared data layers.
@@ -311,6 +312,7 @@ export class OgcTilesController {
    * (z,x,y); we swap accordingly.
    */
   @Public()
+  @TileThrottle()
   @Get(
     'collections/:collectionId/tiles/:tmsId/:tileMatrix/:tileRow/:tileCol',
   )
@@ -354,6 +356,7 @@ export class OgcTilesController {
     const tierClip = await publicTierGeoLimit(
       this.prisma,
       row.publicGeoBoundaryId,
+      row.orgId,
     );
     // The layer's tile settings, as on every other tile route. An OGC
     // client sends no `include`, so it gets the owner's field choice.
@@ -466,6 +469,7 @@ export class OgcTilesController {
       description: item.description,
       fieldSchema: target.fields,
       publicGeoBoundaryId: item.publicGeoBoundaryId ?? null,
+      orgId: item.orgId,
       tiles: target.tiles,
       layerBbox: target.bbox,
       itemBbox: item.bbox,
@@ -486,6 +490,8 @@ interface TilesetRow {
   /** #80 tier boundary; the OGC tile feed clips by it like every
    *  other public mirror. */
   publicGeoBoundaryId: string | null;
+  /** The layer's org: the boundary must belong with it. */
+  orgId: string;
   /** Raw stored tile settings; read with readTileSettings. */
   tiles: unknown;
   layerBbox: unknown;

@@ -1,0 +1,227 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// Command line for the operator, built on the same service the HTTP
+// interface uses. Run after `pnpm build`:
+//
+//   GRATIS_TENANCY=multi node dist/operator/operator.cli.js org:create \
+//     --slug acme --name "Acme" --owner-email owner@acme.example --owner-name "Olivia Owner"
+//
+// It makes the same org the HTTP call would. Run it again with the
+// same --slug and --owner-email and it continues a setup that stopped.
+
+import 'reflect-metadata';
+import { parseArgs } from 'node:util';
+
+import { NestFactory } from '@nestjs/core';
+import { validate } from 'class-validator';
+import { plainToInstance } from 'class-transformer';
+
+import { AppModule } from '../app.module.js';
+import { ArchiveError } from '../org-archive/archive-format.js';
+import { ImportedInviteService } from '../admin/imported-invite.service.js';
+import { ArchiveImportService } from '../org-archive/archive-importer.js';
+import { runAsOrg } from '../common/tenant-context.js';
+import { isMultiTenant } from '../common/tenancy.js';
+import { createInputFrom } from './create-input.js';
+import { CreateOrgDto } from './operator.dto.js';
+import { OperatorError } from './operator-error.js';
+import { OperatorOrgsService } from './operator-orgs.service.js';
+import { ProvisioningService } from './provisioning.service.js';
+
+const USAGE = `Usage:
+  operator org:create --slug <slug> --name <name> --owner-email <email> --owner-name <name>
+                      [--region <r>] [--plan <p>] [--external-ref <ref>]
+                      [--time-zone <IANA zone>] [--start-state trial|active] [--key <idempotency key>]
+  operator org:list
+  operator org:get <org id>
+  operator org:import --archive <file.zip> [--into-org <org id>] [--apply] [--again] [--resume] [--json] [--work-dir <dir>]
+                     [--invite [--no-setup-email]]
+
+org:create, org:list and org:get need GRATIS_TENANCY=multi and the same
+environment as the API. org:import works on any install, including a
+single-org one: it checks the archive, then prints what it would do. It
+writes nothing until you add --apply. Without --into-org it uses the only
+organization of a single-org install. An archive that this organization
+already took in is refused unless you add --again. If an import is killed,
+run the same command again: it removes what the killed run left, then
+imports. With --apply --invite, people the archive created (they start
+disabled, with no sign-in account) get a sign-in account, are enabled, and
+are emailed to set a password; --no-setup-email skips the email, for an org
+that signs in through SSO. A killed import of a different archive is listed in the report;
+add --resume with --apply to remove what it left too.`;
+
+function formatReport(r: import('../org-archive/archive-importer.js').ImportReport): string {
+  const c = r.willCreate;
+  const out: string[] = [
+    r.dryRun ? 'DRY RUN. Nothing was written. Add --apply to import.' : 'IMPORT DONE.',
+    '',
+    `Archive: ${r.archive.sourceOrg.name} (${r.archive.sourceOrg.slug}), format ${r.archive.version}, made ${r.archive.createdAt}`,
+    `Target:  ${r.target.name} (${r.target.slug}), ${r.target.tenancy}-org install, ${r.target.itemsBefore} item(s) now`,
+    `Checks:  ${r.checksums.filesChecked} files, all checksums match`,
+    '',
+    r.dryRun ? 'Would create:' : 'Created:',
+    `  ${c.users} people (${r.usersCreatedDisabled} disabled until invited), ${c.groups} groups, ${c.groupMembers} group memberships`,
+    `  ${c.items} items, ${c.layers} layers, ${c.features} features`,
+    `  ${c.attachments} attachments, ${c.objects} stored files (${c.objectBytes} bytes), ${c.mapIcons} map icons`,
+    `  ${c.shares} shares, ${c.commentThreads} comment threads, ${c.formSubmissions} form answers`,
+    '',
+    `Matched to existing: ${r.matched.users} people by email, ${r.matched.starterItems} built-in starter items`,
+    `Id clashes remapped: ${r.idClashes.items} items, ${r.idClashes.groups} groups, ${r.idClashes.users} people; ${r.renamedUsernames} usernames renamed`,
+    `Organization settings: ${r.organizationSettings.applied ? 'applied' : 'kept'}. ${r.organizationSettings.reason}`,
+  ];
+  if (r.skipped.length > 0) {
+    out.push('', 'Not imported:');
+    for (const s of r.skipped) out.push(`  ${s.count > 0 ? `${s.count} ` : ''}${s.what}: ${s.why}`);
+  }
+  if (r.warnings.length > 0) {
+    out.push('', 'Warnings:');
+    for (const w of r.warnings.slice(0, 50)) out.push(`  ${w}`);
+    if (r.warnings.length > 50) out.push(`  ...and ${r.warnings.length - 50} more (use --json).`);
+  }
+  if (r.result) out.push('', `Features loaded: ${r.result.featuresLoaded}`);
+  return out.join('\n');
+}
+
+async function main(): Promise<number> {
+  const [command, ...rest] = process.argv.slice(2);
+  if (!command || command === '--help' || command === '-h') {
+    console.log(USAGE);
+    return command ? 0 : 2;
+  }
+  if (!isMultiTenant() && command !== 'org:import') {
+    console.error('This install is not set to serve many organizations (GRATIS_TENANCY=multi).');
+    return 2;
+  }
+  // No schedules or workers: this is a one-off command.
+  process.env.ENABLE_CRONS = 'false';
+  const app = await NestFactory.createApplicationContext(AppModule, { logger: ['error', 'warn'] });
+  try {
+    if (command === 'org:create') {
+      const { values } = parseArgs({
+        args: rest,
+        options: {
+          slug: { type: 'string' },
+          name: { type: 'string' },
+          'owner-email': { type: 'string' },
+          'owner-name': { type: 'string' },
+          region: { type: 'string' },
+          plan: { type: 'string' },
+          'external-ref': { type: 'string' },
+          'time-zone': { type: 'string' },
+          'start-state': { type: 'string' },
+          key: { type: 'string' },
+        },
+      });
+      const dto = plainToInstance(CreateOrgDto, {
+        slug: values.slug,
+        name: values.name,
+        ownerEmail: values['owner-email'],
+        ownerName: values['owner-name'],
+        region: values.region,
+        plan: values.plan,
+        externalRef: values['external-ref'],
+        timeZone: values['time-zone'],
+        startState: values['start-state'],
+      });
+      const problems = await validate(dto, { whitelist: true, forbidUnknownValues: true });
+      if (problems.length > 0) {
+        for (const p of problems) {
+          console.error(`${p.property}: ${Object.values(p.constraints ?? {}).join('; ')}`);
+        }
+        console.error(USAGE);
+        return 2;
+      }
+      const input = createInputFrom(dto);
+      const key = values.key ?? `cli-${input.slug}-${input.ownerEmail}`;
+      const out = await app.get(ProvisioningService).createOrg(key, input, 'cli');
+      console.log(JSON.stringify(out.body, null, 2));
+      return 0;
+    }
+    if (command === 'org:list') {
+      console.log(JSON.stringify(await app.get(OperatorOrgsService).list({ limit: 200 }), null, 2));
+      return 0;
+    }
+    if (command === 'org:get') {
+      const id = rest[0];
+      if (!id) {
+        console.error(USAGE);
+        return 2;
+      }
+      console.log(JSON.stringify(await app.get(OperatorOrgsService).detail(id), null, 2));
+      return 0;
+    }
+    if (command === 'org:import') {
+      const { values } = parseArgs({
+        args: rest,
+        options: {
+          archive: { type: 'string' },
+          'into-org': { type: 'string' },
+          apply: { type: 'boolean' },
+          again: { type: 'boolean' },
+          resume: { type: 'boolean' },
+          json: { type: 'boolean' },
+          'work-dir': { type: 'string' },
+          invite: { type: 'boolean' },
+          'no-setup-email': { type: 'boolean' },
+        },
+      });
+      if (!values.archive) {
+        console.error(USAGE);
+        return 2;
+      }
+      const report = await app.get(ArchiveImportService).run({
+        archivePath: values.archive,
+        apply: values.apply === true,
+        ...(values.again === true ? { allowRepeat: true } : {}),
+        ...(values.resume === true ? { resume: true } : {}),
+        ...(values['into-org'] ? { intoOrgId: values['into-org'] } : {}),
+        ...(values['work-dir'] ? { workDir: values['work-dir'] } : {}),
+        log: (m) => console.error(m),
+      });
+      console.log(values.json ? JSON.stringify(report, null, 2) : formatReport(report));
+      if (values.invite === true && !report.dryRun) {
+        const org = { id: report.target.orgId, slug: report.target.slug };
+        const results = await runAsOrg(org.id, () =>
+          app.get(ImportedInviteService).inviteAllWaiting(org, {
+            sendSetupEmail: values['no-setup-email'] !== true,
+            actorUserId: null,
+          }),
+        );
+        const count = (o: string) => results.filter((r) => r.outcome === o).length;
+        console.error(
+          `Invited ${count('invited')} of ${results.length} people ` +
+            `(${results.filter((r) => r.emailSent === false).length} setup email(s) not sent). ` +
+            `Not invited: ${results.filter((r) => r.outcome !== 'invited').length}.`,
+        );
+        for (const r of results) {
+          if (r.outcome !== 'invited') console.error(`  ${r.username}: ${r.outcome}`);
+        }
+      } else if (values.invite === true) {
+        console.error('Dry run: nobody was invited. Add --apply with --invite to invite.');
+      }
+      return 0;
+    }
+    console.error(`Unknown command: ${command}\n${USAGE}`);
+    return 2;
+  } catch (e) {
+    if (e instanceof ArchiveError) {
+      console.error(`${e.message}`);
+      return 1;
+    }
+    if (e instanceof OperatorError) {
+      console.error(JSON.stringify(e.getResponse(), null, 2));
+      return 1;
+    }
+    throw e;
+  } finally {
+    await app.close();
+  }
+}
+
+main().then(
+  (code) => process.exit(code),
+  (err: unknown) => {
+    console.error(err);
+    process.exit(1);
+  },
+);

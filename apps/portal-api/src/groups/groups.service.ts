@@ -3,6 +3,7 @@ import { BadRequestException, Injectable, ForbiddenException, NotFoundException 
 import type { GroupAccess, GroupRole } from '@prisma/client';
 
 import { PrismaService } from '../prisma/prisma.service.js';
+import { isMultiTenant } from '../common/tenancy.js';
 import { ownOrgListScope, scopedWhere } from '../common/list-scope.js';
 import { AuthSyncService, type AuthUser } from '../auth/auth-sync.service.js';
 
@@ -41,7 +42,7 @@ export class GroupsService {
   listVisible(user: AuthUser) {
     // Limited like every other list (common/list-scope.ts): where the
     // install requires it, only the caller's own org's groups. A public
-    // group of another org stays readable by its id (canSee).
+    // group of another org is hidden in hosted mode (canSee).
     return this.prisma.group.findMany({
       where: scopedWhere(
         {
@@ -156,7 +157,7 @@ export class GroupsService {
   }
 
   async get(user: AuthUser, groupId: string, opts: { includeTrashed?: boolean } = {}) {
-    const group = await this.prisma.group.findUnique({ where: { id: groupId } });
+    const group = await this.prisma.group.findFirst({ where: { id: groupId } });
     if (!group) throw new NotFoundException('Group not found');
     if (group.deletedAt) {
       if (!opts.includeTrashed) throw new NotFoundException('Group not found');
@@ -172,7 +173,7 @@ export class GroupsService {
     // caller open a public (or own-org) group without being a member;
     // the roster stays limited to members, the owner, and an admin of
     // THIS group's org.
-    const group = await this.prisma.group.findUnique({ where: { id: groupId } });
+    const group = await this.prisma.group.findFirst({ where: { id: groupId } });
     if (!group || group.deletedAt) throw new NotFoundException('Group not found');
     // orgRole admin is not membership in every group. A cross-org
     // admin who merely knows the id must not read the roster.
@@ -203,7 +204,7 @@ export class GroupsService {
     // would see every item shared to the group across the org
     // boundary. NotFound rather than Forbidden so this endpoint
     // cannot be used to probe which user ids exist in other orgs.
-    const member = await this.prisma.user.findUnique({
+    const member = await this.prisma.user.findFirst({
       where: { id: memberId },
       select: { orgId: true },
     });
@@ -231,7 +232,9 @@ export class GroupsService {
     // includes it; without this the detail page answered 404.
     if (user.groupIds.includes(group.id)) return true;
     if (user.orgRole === 'admin' && group.orgId === user.orgId) return true;
-    if (group.access === 'public') return true;
+    // A public group is open to every org only on a single-org install;
+    // a hosted install keeps another org's groups out of sight.
+    if (group.access === 'public' && (!isMultiTenant() || group.orgId === user.orgId)) return true;
     if (group.access === 'org' && group.orgId === user.orgId) return true;
     return false;
   }
@@ -259,7 +262,7 @@ export class GroupsService {
    * match on add) without a second query.
    */
   private async assertAdminOfGroup(user: AuthUser, groupId: string) {
-    const group = await this.prisma.group.findUnique({ where: { id: groupId } });
+    const group = await this.prisma.group.findFirst({ where: { id: groupId } });
     // orgRole admin is not a cross-tenant capability: an admin
     // manages membership only inside their own org. The org check
     // runs before any role shortcut and answers NotFound so a
@@ -272,8 +275,8 @@ export class GroupsService {
     // The owner can manage members without a membership row of their
     // own (see listVisible): ownership lives on the group, not here.
     if (group.ownerId === user.id) return group;
-    const membership = await this.prisma.groupMember.findUnique({
-      where: { groupId_userId: { groupId, userId: user.id } },
+    const membership = await this.prisma.groupMember.findFirst({
+      where: { groupId, userId: user.id },
     });
     if (!membership) throw new NotFoundException('Group not found or you are not a member');
     if (membership.role !== 'admin') {

@@ -23,7 +23,11 @@ import {
   type EngineVia,
 } from '../data-layer/features.service.js';
 import type { GeoJsonGeometry } from '@gratis-gis/engine';
-import { parsePagingParams } from '../data-layer/feature-paging.js';
+import {
+  featureStreamBudget,
+  parsePagingParams,
+  unpagedFeatureReadAllowed,
+} from '../data-layer/feature-paging.js';
 import {
   parseAggregateQuery,
   parseVia,
@@ -62,18 +66,20 @@ import {
 import { synthesizeThumbnailUrl } from '../items/thumbnail-url.js';
 import { withMetaUi } from '../items/meta-ui.js';
 import {
-  publicEmbedOriginsOrgId,
-  readEmbedOrigins,
+  publicEmbedOrigins,
 } from '../admin/embed-origins.js';
 import { resolvePublicOrg } from '../common/public-org.js';
 import { publicListScope, publicOrgNotFound } from '../common/list-scope.js';
 import { isMultiTenant } from '../common/tenancy.js';
 import { ItemsService } from '../items/items.service.js';
 import { redactItemData } from '../items/item-data-redact.js';
+import { BasemapKeyResolver } from '../items/basemap-key.js';
 import {
   PUBLIC_TIER_SELECT,
   publicTierGeoLimit,
 } from './public-geo-limit.js';
+import { TileThrottle } from '../common/tile-throttle.js';
+import { fillPublicCredits } from '../common/public-credits.js';
 
 /**
  * Unauthenticated surface area for the portal. Anything here is
@@ -95,6 +101,7 @@ export class PublicController {
     private readonly itemsService: ItemsService,
     private readonly areas: AreaOfInterestService,
     @Optional() private readonly expressions?: ExpressionsService,
+    @Optional() private readonly basemapKeys?: BasemapKeyResolver,
   ) {}
 
   /**
@@ -263,7 +270,7 @@ export class PublicController {
     // existence (and even input validity) is uniform from the
     // attacker's perspective.
     if (!isUuidShape(id)) throw new NotFoundException('Item not found');
-    const item = await this.prisma.item.findFirst({
+    const found = await this.prisma.item.findFirst({
       where: { id, access: 'public', deletedAt: null },
       include: {
         owner: {
@@ -276,7 +283,8 @@ export class PublicController {
         },
       },
     });
-    if (!item) throw new NotFoundException('Item not found');
+    if (!found) throw new NotFoundException('Item not found');
+    const [item] = (await fillPublicCredits(this.prisma, [found])) as [typeof found];
     // Items with a thumbnailDesign (no static upload) get the
     // synthesized /api/portal/items/:id/thumbnail.svg URL so the
     // anon catalog renders the designer-baked thumbnail the same
@@ -300,7 +308,11 @@ export class PublicController {
       ...item,
       data: redactItemData(item.type, data, { canEdit: false }) as typeof item.data,
     };
-    return withMetaUi(synthesizeThumbnailUrl(safe));
+    // A public keyed basemap carries its provider key to the viewer (#854).
+    const [withKey] = this.basemapKeys
+      ? await this.basemapKeys.resolveRows([safe], null)
+      : [safe];
+    return withMetaUi(synthesizeThumbnailUrl(withKey ?? safe));
   }
 
   /**
@@ -315,13 +327,13 @@ export class PublicController {
   @Throttle({ default: { ttl: 60_000, limit: 120 } })
   @Get('embed-origins')
   async embedOrigins(@Query('org') orgSlug?: string): Promise<{ origins: string[] }> {
-    const orgId = await publicEmbedOriginsOrgId(this.prisma, orgSlug);
-    if (!orgId) {
+    const origins = await publicEmbedOrigins(this.prisma, orgSlug);
+    if (!origins) {
       // An install with no organization yet has no list.
       if (!isMultiTenant()) return { origins: [] };
       throw this.orgNotFound(orgSlug);
     }
-    return { origins: await readEmbedOrigins(this.prisma, orgId) };
+    return { origins };
   }
 
   /**
@@ -410,7 +422,15 @@ export class PublicController {
       this.prisma.item.count({ where }),
     ]);
     res.setHeader('X-Total-Count', String(total));
-    return rows;
+    const credited = await fillPublicCredits(this.prisma, rows);
+    // Keyed public basemaps carry their provider key (#854). Skipped
+    // when data is omitted from the list.
+    return this.basemapKeys && wantFull
+      ? this.basemapKeys.resolveRows(
+          credited as unknown as Parameters<BasemapKeyResolver['resolveRows']>[0],
+          null,
+        )
+      : credited;
   }
 
   /**
@@ -481,6 +501,7 @@ export class PublicController {
     const tierClip = await publicTierGeoLimit(
       this.prisma,
       item.publicGeoBoundaryId,
+      item.orgId,
     );
     if (tierClip) opts.geoLimit = tierClip;
     if (bbox) {
@@ -532,6 +553,13 @@ export class PublicController {
       res.json(await this.v3.listFeatures(itemId, layerId, opts));
       return;
     }
+    // An install that turned unpaged reads off meant the public mirror
+    // too; it is the anonymous copy of the same route.
+    if (!unpagedFeatureReadAllowed()) {
+      throw new BadRequestException(
+        'Unpaged feature reads are disabled on this install. Pass limit and cursor. Nothing was truncated.',
+      );
+    }
     // Whole-collection read: stream it so a large public layer cannot
     // buffer up to 100k features in memory and OOM a replica for an
     // anonymous caller.
@@ -539,6 +567,7 @@ export class PublicController {
     await streamFeatureCollection(
       res,
       this.v3.iterateFeatures(itemId, layerId, iterOpts),
+      featureStreamBudget('public'),
     );
   }
 
@@ -624,6 +653,7 @@ export class PublicController {
     const tierClip = await publicTierGeoLimit(
       this.prisma,
       item.publicGeoBoundaryId,
+      item.orgId,
     );
     if (tierClip) opts.geoLimit = tierClip;
     if (fields) {
@@ -701,7 +731,9 @@ export class PublicController {
     const allowed = new Set(layer.fields.map((f) => f.name));
     for (const name of [
       ...parsed.groupBy,
-      ...parsed.aggs.map((a) => a.field).filter((f): f is string => !!f),
+      ...parsed.aggs
+        .flatMap((a) => [a.field, a.weight])
+        .filter((f): f is string => !!f),
       ...whereFieldNames(parsed.where),
       ...(parsed.via ? [parsed.via.myField] : []),
       ...(parsed.bin ? [parsed.bin.field] : []),
@@ -714,7 +746,11 @@ export class PublicController {
     }
 
     const via = await this.resolvePublicVia(parsed.via);
-    const areaOfInterestId = await this.areas.touch(parsed.areaId);
+    // A What's Here area is locked to the org that saved it, which is
+    // not always the layer's (a public map of one org can show another's
+    // public layer). Read it once as its own org and hand the shape on.
+    const area = await this.areas.resolve(parsed.areaId);
+    const areaOfInterestId = area?.id;
 
     const opts: {
       groupBy?: string[];
@@ -722,6 +758,7 @@ export class PublicController {
       bbox?: [number, number, number, number];
       geoLimit?: unknown;
       areaOfInterestId?: string;
+      areaOfInterestGeometry?: string;
       where?: typeof parsed.where;
       via?: EngineVia;
       bin?: typeof parsed.bin;
@@ -737,15 +774,17 @@ export class PublicController {
     if (parsed.limit !== undefined) opts.limit = parsed.limit;
     if (parsed.asOf !== undefined) opts.asOf = parsed.asOf;
     if (areaOfInterestId) opts.areaOfInterestId = areaOfInterestId;
+    if (area?.geometry !== undefined) opts.areaOfInterestGeometry = area.geometry;
     const tierClip = await publicTierGeoLimit(
       this.prisma,
       item.publicGeoBoundaryId,
+      item.orgId,
     );
     if (tierClip) opts.geoLimit = tierClip;
     // Same error mapping as the authenticated endpoint; the two must
     // not diverge, because the anonymous dashboard is the one most
     // likely to be hammered by a stranger's browser tabs.
-    let result: Awaited<ReturnType<typeof this.v3.aggregateFeatures>>;
+    let result: Awaited<ReturnType<DataLayerFeaturesService['aggregateFeatures']>>;
     try {
       result = await this.v3.aggregateFeatures(itemId, layerId, opts);
     } catch (e) {
@@ -890,6 +929,7 @@ export class PublicController {
     const tierClip = await publicTierGeoLimit(
       this.prisma,
       item.publicGeoBoundaryId,
+      item.orgId,
     );
     if (tierClip) opts.geoLimit = tierClip;
     return this.v3.pageFeatures(itemId, layerId, opts);
@@ -962,6 +1002,7 @@ export class PublicController {
     const tierClip = await publicTierGeoLimit(
       this.prisma,
       item.publicGeoBoundaryId,
+      item.orgId,
     );
     if (tierClip) opts.geoLimit = tierClip;
     const bbox = await this.v3.filteredExtent(itemId, layerId, opts);
@@ -1021,6 +1062,7 @@ export class PublicController {
     const parentTierClip = await publicTierGeoLimit(
       this.prisma,
       parentItem.publicGeoBoundaryId,
+      parentItem.orgId,
     );
     return {
       myField: parsed.myField,
@@ -1051,6 +1093,7 @@ export class PublicController {
    * one adds the portal's URL shape.
    */
   @Public()
+  @TileThrottle()
   @Get('items/:id/layers/:layerId/tile/:z/:x/:y.mvt')
   async layerTile(
     @Req() req: Request,
@@ -1176,6 +1219,7 @@ export class PublicController {
     const tierClip = await publicTierGeoLimit(
       this.prisma,
       item.publicGeoBoundaryId,
+      item.orgId,
     );
     if (tierClip) opts.geoLimit = tierClip;
 

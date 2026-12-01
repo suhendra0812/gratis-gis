@@ -158,8 +158,8 @@ export class AgoImportJobsService
   private async beatWaiting(): Promise<void> {
     if (this.waiting.length === 0) return;
     // The waiting list can hold jobs of several orgs.
-    await runAsSystem('job-heartbeat', () =>
-      this.prisma.agoImportJob.updateMany({
+    await runAsSystem('job-heartbeat', async () =>
+      await this.prisma.agoImportJob.updateMany({
         where: { id: { in: this.waiting.map((w) => w.id) }, status: 'queued' },
         data: { lastHeartbeatAt: new Date() },
       }),
@@ -341,7 +341,7 @@ export class AgoImportJobsService
    * (don't leak existence across org boundaries).
    */
   async get(user: AuthUser, id: string): Promise<AgoImportJobDto> {
-    const row = await this.prisma.agoImportJob.findUnique({ where: { id } });
+    const row = await this.prisma.agoImportJob.findFirst({ where: { id } });
     if (!row || row.orgId !== user.orgId) {
       throw new NotFoundException(`AGO import job ${id} not found.`);
     }
@@ -354,7 +354,7 @@ export class AgoImportJobsService
    * this is a no-op (returns the current row).
    */
   async cancel(user: AuthUser, id: string): Promise<AgoImportJobDto> {
-    const row = await this.prisma.agoImportJob.findUnique({ where: { id } });
+    const row = await this.prisma.agoImportJob.findFirst({ where: { id } });
     if (!row || row.orgId !== user.orgId) {
       throw new NotFoundException(`AGO import job ${id} not found.`);
     }
@@ -381,7 +381,7 @@ export class AgoImportJobsService
   private async runJob(jobId: string, input: StartJobInput): Promise<void> {
     // Flip queued -> running. If the row was cancelled before
     // the runner started, respect that and exit.
-    const queued = await this.prisma.agoImportJob.findUnique({
+    const queued = await this.prisma.agoImportJob.findFirst({
       where: { id: jobId },
     });
     if (!queued) return;
@@ -433,7 +433,7 @@ export class AgoImportJobsService
           // terminal state. Without this, the runner would keep
           // chewing through items even after the user clicked
           // Cancel in the UI.
-          const fresh = await this.prisma.agoImportJob.findUnique({
+          const fresh = await this.prisma.agoImportJob.findFirst({
             where: { id: jobId },
             select: { status: true },
           });
