@@ -7,6 +7,7 @@ import {
 
 import type { AuthUser } from '../auth/auth-sync.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { assertAnalysisQueueRoom } from '../common/queue-limits.js';
 import { AdminAuditService } from './admin-audit.service.js';
 
 export function redactJobError(value: string | null | undefined): string | null {
@@ -96,7 +97,7 @@ export class JobsMonitorService {
       where: { id, orgId: user.orgId, status: { in: ['queued', 'running'] } },
       data: { status: 'cancelled', finishedAt: new Date() },
     });
-    const updated = await this.prisma.importJob.findUnique({ where: { id } });
+    const updated = await this.prisma.importJob.findFirst({ where: { id } });
     if (!updated || updated.orgId !== user.orgId) {
       throw new NotFoundException('Import job not found.');
     }
@@ -138,7 +139,7 @@ export class JobsMonitorService {
             data: { state: 'cancel_requested' },
           });
     if (running.count === 0) {
-      const row = await this.prisma.analysisJob.findUnique({ where: { id } });
+      const row = await this.prisma.analysisJob.findFirst({ where: { id } });
       if (!row || row.orgId !== user.orgId) throw new NotFoundException('Analysis job not found.');
       throw new BadRequestException('Only a queued or running analysis can be cancelled.');
     }
@@ -150,7 +151,7 @@ export class JobsMonitorService {
       targetId: id,
       outcome: 'succeeded',
     });
-    const next = await this.prisma.analysisJob.findUniqueOrThrow({ where: { id } });
+    const next = await this.prisma.analysisJob.findFirstOrThrow({ where: { id } });
     return {
       id,
       kind: 'analysis',
@@ -163,7 +164,7 @@ export class JobsMonitorService {
   }
 
   private async retryImport(user: AuthUser, id: string): Promise<JobRow> {
-    const row = await this.prisma.importJob.findUnique({ where: { id } });
+    const row = await this.prisma.importJob.findFirst({ where: { id } });
     if (!row || row.orgId !== user.orgId) throw new NotFoundException('Import job not found.');
     if (row.status !== 'failed' && row.status !== 'cancelled') {
       throw new BadRequestException('Only a failed or cancelled import can be retried.');
@@ -217,7 +218,7 @@ export class JobsMonitorService {
   }
 
   private async retryAnalysis(user: AuthUser, id: string): Promise<JobRow> {
-    const row = await this.prisma.analysisJob.findUnique({ where: { id } });
+    const row = await this.prisma.analysisJob.findFirst({ where: { id } });
     if (!row || row.orgId !== user.orgId) throw new NotFoundException('Analysis job not found.');
     if (row.state !== 'failed' && row.state !== 'cancelled') {
       throw new BadRequestException('Only a failed or cancelled analysis can be retried.');
@@ -225,6 +226,7 @@ export class JobsMonitorService {
     await this.assertOwnedItem(user.orgId, row.sourceItemId);
     if (row.targetItemId) await this.assertOwnedItem(user.orgId, row.targetItemId);
     await this.assertRequester(user.orgId, row.userId);
+    await assertAnalysisQueueRoom(this.prisma, row.orgId);
     const created = await this.prisma.$transaction(async (tx) => {
       const existing = await tx.analysisJob.findFirst({
         where: {

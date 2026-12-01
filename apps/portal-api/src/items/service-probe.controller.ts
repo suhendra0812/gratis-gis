@@ -36,6 +36,7 @@ import {
   readUpstreamText,
   UpstreamBodyTooLargeError,
 } from '../common/proxy-stream.js';
+import { AllowWhenReadOnly } from '../org-state/allow-when.decorator.js';
 
 /**
  * Inline service probe with optional ephemeral credential (#74).
@@ -86,6 +87,7 @@ export class ServiceProbeController {
   private readonly log = new Logger(ServiceProbeController.name);
 
   @Post()
+  @AllowWhenReadOnly()
   async probe(
     @CurrentUser() user: AuthUser,
     @Body() dto: ProbeRequestDto,
@@ -237,6 +239,9 @@ function buildCredentialPayload(dto: ProbeCredentialDto): CredentialPayload {
         throw new BadRequestException('arcgis_token requires a token');
       }
       return { kind: 'arcgis_token', token: dto.token };
+    case 'api_key':
+      // A provider key belongs to a keyed basemap, not to a service probe.
+      throw new BadRequestException('api_key is not a service credential');
     case 'basic':
       if (!dto.username || !dto.password) {
         throw new BadRequestException('basic requires username and password');

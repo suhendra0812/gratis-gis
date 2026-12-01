@@ -11,8 +11,14 @@ import {
 // A value import: Nest reads the constructor's parameter types at
 // runtime to inject PrismaService, so `import type` would break DI.
 // eslint-disable-next-line @typescript-eslint/consistent-type-imports
-import { PrismaService, type DbPoolStats } from '../prisma/prisma.service.js';
+import {
+  PrismaService,
+  type DbPoolStats,
+  type DbPoolStatsMulti,
+} from '../prisma/prisma.service.js';
 import { FAILED_WINDOW_SECONDS, JOB_TYPES, JobMetricsReader } from './job-metrics.js';
+import { legacyKeyCounters } from '../storage/object-keys.js';
+import { LEDGER_FILLED_SETTING } from '../storage/storage-ledger.service.js';
 
 /**
  * What /metrics reads from the tile cache. A structural subset of
@@ -38,7 +44,7 @@ export interface TileCacheStatsSource {
 }
 
 export interface DbPoolStatsSource {
-  poolStats(): DbPoolStats;
+  poolStats(): DbPoolStats | DbPoolStatsMulti;
 }
 
 export const TILE_CACHE_STATS = Symbol('TILE_CACHE_STATS');
@@ -69,7 +75,7 @@ export class MetricsService {
   private readonly jobs: JobMetricsReader;
 
   constructor(
-    prisma: PrismaService,
+    private readonly prisma: PrismaService,
     @Optional() @Inject(TILE_CACHE_STATS)
     private readonly tileCache: TileCacheStatsSource | null,
     @Optional() @Inject(DB_POOL_STATS)
@@ -104,6 +110,7 @@ export class MetricsService {
     this.registerTileCache(registry);
     this.registerDbPool(registry);
     this.registerJobs(registry);
+    this.registerStorageUsage(registry);
     this.registry = registry;
   }
 
@@ -240,10 +247,130 @@ export class MetricsService {
     });
     new Gauge({
       name: 'gratisgis_db_pool_max',
-      help: 'Configured size of the Prisma pool (DB_POOL_MAX).',
+      help: 'Configured size of the Prisma pool (DB_POOL_MAX; in multi mode, minus the system share).',
       registers: [registry],
       collect() {
         this.set(source.poolStats().max);
+      },
+    });
+    // Multi mode only: the system pool and the stamping pool's counters.
+    // The reads return nothing in single mode, so the series are absent.
+    const multi = (): DbPoolStatsMulti | undefined => {
+      const s = source.poolStats();
+      return 'system' in s ? s : undefined;
+    };
+    new Gauge({
+      name: 'gratisgis_db_system_pool_connections',
+      help: 'Connections in the system-login pool by state (in_use, idle). Multi mode only.',
+      labelNames: ['state'],
+      registers: [registry],
+      collect() {
+        const s = multi()?.system;
+        if (!s) return;
+        this.set({ state: 'in_use' }, Math.max(0, s.total - s.idle));
+        this.set({ state: 'idle' }, s.idle);
+      },
+    });
+    new Gauge({
+      name: 'gratisgis_db_system_pool_waiting',
+      help: 'Queries waiting for a free connection in the system-login pool. Multi mode only.',
+      registers: [registry],
+      collect() {
+        const s = multi()?.system;
+        if (s) this.set(s.waiting);
+      },
+    });
+    new Gauge({
+      name: 'gratisgis_db_system_pool_max',
+      help: 'Configured size of the system-login pool (DB_SYSTEM_POOL_MAX). Multi mode only.',
+      registers: [registry],
+      collect() {
+        const s = multi()?.system;
+        if (s) this.set(s.max);
+      },
+    });
+    new Gauge({
+      name: 'gratisgis_db_tenant_checkouts',
+      help: 'Connection checkouts since start by outcome: stamped, skipped (same org as last time), system, dirty (destroyed, returned mid-transaction), failed. Multi mode only.',
+      labelNames: ['outcome'],
+      registers: [registry],
+      collect() {
+        const c = multi()?.checkouts;
+        if (!c) return;
+        this.set({ outcome: 'stamped' }, c.stamped);
+        this.set({ outcome: 'skipped' }, c.skipped);
+        this.set({ outcome: 'system' }, c.system);
+        this.set({ outcome: 'dirty' }, c.dirty);
+        this.set({ outcome: 'failed' }, c.failed);
+      },
+    });
+  }
+
+  /**
+   * The last storage usage reconcile, install-wide. Read from its saved
+   * summary; no org is ever a label.
+   */
+  private registerStorageUsage(registry: Registry): void {
+    const prisma = this.prisma;
+    let pending: Promise<StorageReconcileSnapshot | null> | null = null;
+    const snapshot = () => {
+      if (!pending) {
+        pending = readStorageReconcile(prisma).finally(() => {
+          pending = null;
+        });
+      }
+      return pending;
+    };
+    new Gauge({
+      name: 'gratisgis_storage_usage_reconcile_finished_seconds',
+      help: 'Unix time the last storage usage reconcile finished, 0 before the first.',
+      registers: [registry],
+      async collect() {
+        this.set((await snapshot())?.finishedSeconds ?? 0);
+      },
+    });
+    new Gauge({
+      name: 'gratisgis_storage_usage_drift_bytes',
+      help: 'Bytes the last storage usage reconcile repaired, summed over organizations as absolute values.',
+      registers: [registry],
+      async collect() {
+        this.set((await snapshot())?.driftBytes ?? 0);
+      },
+    });
+    new Gauge({
+      name: 'gratisgis_storage_usage_first_fill_pending',
+      help: '1 until the storage usage ledger has been filled once on this install, then 0.',
+      registers: [registry],
+      async collect() {
+        this.set((await snapshot())?.filled === false ? 1 : 0);
+      },
+    });
+    // Process-wide totals kept by the owner check; reset() then inc()
+    // copies them in on each scrape.
+    new Counter({
+      name: 'gratisgis_storage_legacy_key_refusals_total',
+      help: 'Older file keys refused because the filled usage ledger has no row for them (this process).',
+      registers: [registry],
+      collect() {
+        this.reset();
+        this.inc(legacyKeyCounters.refusedNoRow);
+      },
+    });
+    new Counter({
+      name: 'gratisgis_storage_legacy_key_unfilled_passes_total',
+      help: 'Older file keys served before the usage ledger was filled, with no ledger row (this process).',
+      registers: [registry],
+      collect() {
+        this.reset();
+        this.inc(legacyKeyCounters.passedBeforeFill);
+      },
+    });
+    new Gauge({
+      name: 'gratisgis_storage_usage_unattributed_objects',
+      help: 'Stored objects the last reconcile could not tie to an organization (reported, never deleted).',
+      registers: [registry],
+      async collect() {
+        this.set((await snapshot())?.unattributed ?? 0);
       },
     });
   }
@@ -312,5 +439,33 @@ export class MetricsService {
         this.set(jobs.lastError ? 1 : 0);
       },
     });
+  }
+}
+
+type StorageReconcileSnapshot = {
+  finishedSeconds: number;
+  driftBytes: number;
+  unattributed: number;
+  /** Whether the ledger has been filled once (its durable marker exists). */
+  filled: boolean;
+};
+
+async function readStorageReconcile(prisma: PrismaService): Promise<StorageReconcileSnapshot | null> {
+  try {
+    const [row, marker] = await Promise.all([
+      prisma.systemSetting.findFirst({ where: { key: 'storage_usage.last_reconcile' } }),
+      prisma.systemSetting.findFirst({ where: { key: LEDGER_FILLED_SETTING } }),
+    ]);
+    const v = row?.value as
+      | { finishedAt?: string; unattributed?: number; orgs?: Array<{ drift?: number }> }
+      | undefined;
+    return {
+      finishedSeconds: v?.finishedAt ? Math.floor(Date.parse(v.finishedAt) / 1000) || 0 : 0,
+      driftBytes: (v?.orgs ?? []).reduce((n, o) => n + Math.abs(o.drift ?? 0), 0),
+      unattributed: v?.unattributed ?? 0,
+      filled: marker !== null,
+    };
+  } catch {
+    return null;
   }
 }

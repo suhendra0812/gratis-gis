@@ -218,7 +218,7 @@ ENV HOSTNAME=0.0.0.0
 ENV NEXT_TELEMETRY_DISABLED=1
 ARG GG_VERSION=dev
 ARG GIT_SHA=
-ARG REQUIRED_COMPOSE_REV=3
+ARG REQUIRED_COMPOSE_REV=4
 ENV GG_VERSION=$GG_VERSION \
     GIT_SHA=$GIT_SHA \
     REQUIRED_COMPOSE_REV=$REQUIRED_COMPOSE_REV
@@ -230,4 +230,7 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
 # tracing root. Our root is the repo, so the server lands at
 # /app/apps/portal-web/server.js.
 ENTRYPOINT ["/usr/bin/tini", "--"]
-CMD ["node", "apps/portal-web/server.js"]
+# Routed by address (many organizations, a base domain): the origin of each
+# request comes from its forwarded address, so a fixed NEXTAUTH_URL must not
+# reach any module, the edge middleware included. Dropped before node starts.
+CMD ["sh", "-c", "if [ \"$GRATIS_TENANCY\" = multi ] && [ -n \"$CLOUD_BASE_DOMAIN\" ]; then unset NEXTAUTH_URL; fi; exec node apps/portal-web/server.js"]

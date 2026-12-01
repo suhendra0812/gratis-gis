@@ -13,12 +13,17 @@
 import {
   BadRequestException,
   ForbiddenException,
+  HttpException,
+  HttpStatus,
   Injectable,
   Logger,
   NotFoundException,
   ServiceUnavailableException,
 } from '@nestjs/common';
-import puppeteer from 'puppeteer-core';
+import puppeteer, { type Browser } from 'puppeteer-core';
+import { OrgSlots } from '../common/org-slots.js';
+import { currentHost } from '../common/tenant-host.js';
+import { isMultiTenant } from '../common/tenancy.js';
 import sharp from 'sharp';
 import {
   MAX_REPORT_BODY,
@@ -55,8 +60,37 @@ const MAX_PHOTOS_PER_FEATURE = 12;
 const PHOTO_MAX_PX = 1200;
 /** Largest stored photo read for a report. */
 const PHOTO_MAX_BYTES = 30 * 1024 * 1024;
-/** Chromium sessions one API process holds for reports at once. */
-const MAX_CONCURRENT_RENDERS = 2;
+/**
+ * Chromium sessions one API process holds at once, in two separate
+ * pools. The What's Here PDF can be asked for without signing in, so
+ * anonymous renders get a pool of their own: one address sending slow
+ * reports can then fill only that pool, and signed-in users still get
+ * theirs. Neither lane ever borrows a slot from the other.
+ */
+const MAX_SIGNED_IN_RENDERS = 2;
+/**
+ * One anonymous slot when one organization is served. With many, two:
+ * no organization may hold more than half the slots (see OrgSlots), so
+ * a visitor to one public map cannot turn away the public maps of every
+ * other organization on the install.
+ */
+const MAX_ANONYMOUS_RENDERS_MULTI = 2;
+const UNATTRIBUTED = 'unattributed';
+function maxAnonymousRenders(): number {
+  return isMultiTenant() ? MAX_ANONYMOUS_RENDERS_MULTI : 1;
+}
+
+/**
+ * How long Chromium may take to load and to print, in milliseconds.
+ * A signed-in report template can hold up to its feature limit with a
+ * dozen photos each, so it gets a lot of time. An anonymous What's Here
+ * report is tables of numbers and at most one inline map image, with
+ * scripts and network off, so it loads and prints in a few seconds even
+ * at the size limits. The shorter limits stop a deliberately heavy
+ * request from holding the anonymous slot for long.
+ */
+const SIGNED_IN_TIMEOUTS = { load: 60_000, print: 120_000 };
+const ANONYMOUS_TIMEOUTS = { load: 20_000, print: 40_000 };
 
 const PUPPETEER_FORMAT: Record<ReportPageSize, 'letter' | 'legal' | 'a4' | 'a3' | 'tabloid'> = {
   letter: 'letter',
@@ -100,7 +134,14 @@ export function readReportTemplate(data: unknown): ReportTemplateData {
 @Injectable()
 export class ReportsService {
   private readonly log = new Logger(ReportsService.name);
-  private activeRenders = 0;
+  private signedInRenders = 0;
+  /** Who holds the render slots, so one org cannot take them all. */
+  private readonly orgRenders = new OrgSlots(MAX_SIGNED_IN_RENDERS);
+  private anonymousRenders = 0;
+  /** Anonymous renders running per client address: one at a time each. */
+  private readonly anonymousByAddress = new Set<string>();
+  /** Who holds the anonymous slots, by the organization whose map was asked about. */
+  private readonly orgAnonymousRenders = new OrgSlots(MAX_ANONYMOUS_RENDERS_MULTI);
 
   constructor(
     private readonly items: ItemsService,
@@ -322,13 +363,13 @@ export class ReportsService {
         .slice(0, MAX_PHOTOS_PER_FEATURE)) {
         if (att.sizeBytes > PHOTO_MAX_BYTES) continue;
         try {
-          const { storageKey } = await this.attachments.getForDownload(
+          const { storageKey, owner } = await this.attachments.getForDownload(
             source.itemId,
             source.layerKey,
             featureId,
             att.id,
           );
-          const obj = await this.storage.streamObject(storageKey);
+          const obj = await this.storage.streamObject(storageKey, owner);
           const chunks: Buffer[] = [];
           let size = 0;
           for await (const c of obj.body) {
@@ -369,8 +410,21 @@ export class ReportsService {
     return `<!doctype html><html><head><meta charset="utf-8"><title>${safeTitle}</title><style>${REPORT_CSS}</style></head><body>${sections}</body></html>`;
   }
 
-  /** Print a document to PDF in Chromium with scripts and network off. */
-  async pdf(html: string, page: ReportTemplateData['page']): Promise<Buffer> {
+  /** Opens the remote Chromium. Kept apart so tests can stand in for it. */
+  protected connect(browserWSEndpoint: string): Promise<Browser> {
+    return puppeteer.connect({ browserWSEndpoint });
+  }
+
+  /**
+   * Print a document to PDF in Chromium with scripts and network off.
+   * Pass `anonymous` for a caller who is not signed in: the render then
+   * uses the anonymous pool and its shorter time limits.
+   */
+  async pdf(
+    html: string,
+    page: ReportTemplateData['page'],
+    opts: { anonymous?: boolean; orgId?: string; clientAddress?: string } = {},
+  ): Promise<Buffer> {
     const endpoints = (process.env.CHROMIUM_WS_ENDPOINTS ?? '')
       .split(',')
       .map((s) => s.trim())
@@ -380,14 +434,44 @@ export class ReportsService {
         'PDF output is not set up on this server (no Chromium endpoint).',
       );
     }
-    if (this.activeRenders >= MAX_CONCURRENT_RENDERS) {
+    const anonymous = opts.anonymous === true;
+    const inUse = anonymous ? this.anonymousRenders : this.signedInRenders;
+    if (inUse >= (anonymous ? maxAnonymousRenders() : MAX_SIGNED_IN_RENDERS)) {
       throw new ServiceUnavailableException('The report service is busy. Try again in a minute.');
     }
-    this.activeRenders += 1;
+    // An anonymous render is charged to the organization of the address
+    // it was sent to when that names one (the caller cannot pick it), else
+    // to the org that owns the layer, else to one shared "unattributed"
+    // bucket. That bucket has a share like any org, so a request whose
+    // layers do not resolve cannot take both slots.
+    const orgId = anonymous
+      ? (currentHost()?.orgId ?? opts.orgId ?? UNATTRIBUTED)
+      : opts.orgId;
+    // One anonymous render at a time per client address, so one address
+    // cannot hold both slots by mixing requests that resolve to different
+    // organizations (or to none).
+    const address = anonymous ? opts.clientAddress : undefined;
+    if (address && this.anonymousByAddress.has(address)) {
+      throw new HttpException(
+        'You already have a report being made. Try again when it finishes.',
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+    const orgSlots = anonymous ? this.orgAnonymousRenders : this.orgRenders;
+    if (orgId && orgSlots.atShare(orgId)) {
+      throw new HttpException(
+        'Your organization has its share of report renders running. Try again in a minute.',
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+    const timeouts = anonymous ? ANONYMOUS_TIMEOUTS : SIGNED_IN_TIMEOUTS;
+    // Taken with no await before the try, so every path below gives it back.
+    if (anonymous) this.anonymousRenders += 1;
+    else this.signedInRenders += 1;
+    if (orgId) orgSlots.take(orgId);
+    if (address) this.anonymousByAddress.add(address);
     try {
-      const browser = await puppeteer.connect({
-        browserWSEndpoint: endpoints[Math.floor(Math.random() * endpoints.length)]!,
-      });
+      const browser = await this.connect(endpoints[Math.floor(Math.random() * endpoints.length)]!);
       try {
         const tab = await browser.newPage();
         try {
@@ -398,7 +482,7 @@ export class ReportsService {
             if (req.url().startsWith('data:') || req.url() === 'about:blank') void req.continue();
             else void req.abort();
           });
-          await tab.setContent(html, { waitUntil: 'load', timeout: 60_000 });
+          await tab.setContent(html, { waitUntil: 'load', timeout: timeouts.load });
           const pdf = await tab.pdf({
             format: PUPPETEER_FORMAT[page.size],
             landscape: page.orientation === 'landscape',
@@ -408,7 +492,7 @@ export class ReportsService {
             headerTemplate: '<span></span>',
             footerTemplate:
               '<div style="width:100%;font-size:8pt;color:#666;text-align:center;font-family:Arial,sans-serif">Page <span class="pageNumber"></span> of <span class="totalPages"></span></div>',
-            timeout: 120_000,
+            timeout: timeouts.print,
           });
           return Buffer.from(pdf);
         } finally {
@@ -418,7 +502,10 @@ export class ReportsService {
         await browser.disconnect();
       }
     } finally {
-      this.activeRenders -= 1;
+      if (anonymous) this.anonymousRenders -= 1;
+      else this.signedInRenders -= 1;
+      if (orgId) orgSlots.release(orgId);
+      if (address) this.anonymousByAddress.delete(address);
     }
   }
 }

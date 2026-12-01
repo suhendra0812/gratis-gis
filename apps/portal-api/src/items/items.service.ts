@@ -17,6 +17,9 @@ import {
   safeNavigationUrl,
   isShareClipGeometry,
   sanitizeAttributionHtml,
+  stripBasemapServerFields,
+  BASEMAP_KEY_PLACEHOLDER,
+  BASEMAP_KEY_PARAM_PATTERN,
   unsafeAppThemeTokenKeys,
   collectDataRefs,
   parseExpression,
@@ -172,6 +175,13 @@ import {
   withoutReferences,
   type ReferenceSource,
 } from './item-references.js';
+import {
+  bareUrlBasesFromEnv,
+  orgOwner,
+  privatePathForBareUrl,
+  type BareUrlBases,
+} from '../storage/object-keys.js';
+import { forgetItemFeatureUsage } from '../storage/feature-usage.js';
 import { StorageService } from '../storage/storage.service.js';
 import { OfflinePackageService } from '../offline-package/offline-package.service.js';
 import {
@@ -192,6 +202,8 @@ import {
 } from '../scripts/script-provenance.js';
 import { dropGeocoderIndexes } from '../geocoding/geocoder-indexes.js';
 import { forgetItemOids } from '../featureserver/feature-oid.js';
+import { fillPublicCredits } from '../common/public-credits.js';
+import { runAsSystem } from '../common/tenant-context.js';
 
 // Optional fields use `| undefined` explicitly so class-validator DTOs
 // (which leave unset keys present-as-undefined) can satisfy these types
@@ -548,7 +560,7 @@ export interface ShareItemInput {
  * See `storage/asset-keys.ts` for why this is enforced rather than
  * trusted.
  */
-function assertItemAssetKey(
+export function assertItemAssetKey(
   itemType: string,
   data: unknown,
   prevData?: unknown,
@@ -605,6 +617,28 @@ export function itemDataStorageKeys(data: unknown): string[] {
     }
   }
   return keys;
+}
+
+/**
+ * `data` with every string value that is a bare bucket URL of a
+ * private object of this install replaced by its API path (see
+ * privatePathForBareUrl). Other strings are left as written.
+ * Returns `data` itself when nothing changes.
+ */
+export function rewriteBareStorageUrls(
+  data: Prisma.InputJsonValue,
+  bases: BareUrlBases,
+): Prisma.InputJsonValue {
+  let changed = false;
+  const text = JSON.stringify(data);
+  const next = JSON.parse(text, (_k, v: unknown) => {
+    if (typeof v !== 'string') return v;
+    const path = privatePathForBareUrl(v, bases);
+    if (path === null) return v;
+    changed = true;
+    return path;
+  }) as Prisma.InputJsonValue;
+  return changed ? next : data;
 }
 
 /** Options for writes whose `data` came straight from an HTTP body. */
@@ -669,7 +703,7 @@ export function findUnsafeItemRefs(data: unknown): string[] {
   return out;
 }
 
-function assertRenderSafeData(itemType: string, data: unknown): void {
+export function assertRenderSafeData(itemType: string, data: unknown): void {
   if (data === undefined || data === null || typeof data !== 'object') return;
   const badRefs = findUnsafeItemRefs(data);
   if (badRefs.length > 0) {
@@ -712,6 +746,37 @@ function assertRenderSafeData(itemType: string, data: unknown): void {
  * rather than refused so a theme that already holds a bad token can
  * still be saved. The appliers skip the same tokens on read.
  */
+/**
+ * Drop the fields only the server sets on a basemap (`keyConfigured`,
+ * `resolvedTileUrl`, `resolvedStyleUrl`, #854). An editor reads a
+ * keyed basemap with the key filled into `resolved*` and saves the
+ * whole data object back; without this the key would be written into
+ * item data in plain text.
+ */
+export function stripServerBasemapFields(itemType: string, data: unknown): unknown {
+  if (itemType !== 'basemap') return data;
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return data;
+  const out = stripBasemapServerFields(data as Record<string, unknown>);
+  // `keyed` is only meaningful while a URL still carries `{key}`; an
+  // admin who pastes a plain URL over a preset leaves a basemap that
+  // is no longer keyed, and must not look like one.
+  const keyed = out.keyed;
+  if (keyed !== undefined) {
+    const carries = [out.tileUrl, out.styleUrl].some(
+      (u) => typeof u === 'string' && u.includes(BASEMAP_KEY_PLACEHOLDER),
+    );
+    const param = (keyed as { param?: unknown } | null)?.param;
+    if (
+      !carries ||
+      typeof param !== 'string' ||
+      !BASEMAP_KEY_PARAM_PATTERN.test(param)
+    ) {
+      delete out.keyed;
+    }
+  }
+  return out;
+}
+
 export function stripUnsafeThemeTokens(itemType: string, data: unknown): unknown {
   if (itemType !== 'theme' || !data || typeof data !== 'object') return data;
   const tokens = (data as { tokens?: unknown }).tokens;
@@ -758,7 +823,7 @@ const ATTRIBUTION_WALK_MAX_DEPTH = 32;
  * Returns the ORIGINAL object when nothing needed changing, so a save
  * that touches no attribution does not pay for a deep copy.
  */
-function sanitizeAttributionInData(data: unknown, depth = 0): unknown {
+export function sanitizeAttributionInData(data: unknown, depth = 0): unknown {
   if (depth > ATTRIBUTION_WALK_MAX_DEPTH) return data;
   if (Array.isArray(data)) {
     let changed = false;
@@ -773,19 +838,20 @@ function sanitizeAttributionInData(data: unknown, depth = 0): unknown {
 
   const source = data as Record<string, unknown>;
   let changed = false;
-  const next: Record<string, unknown> = {};
+  const entries: [string, unknown][] = [];
   for (const [key, value] of Object.entries(source)) {
     if (key === 'attribution' && typeof value === 'string') {
       const cleaned = sanitizeAttributionHtml(value);
       if (cleaned !== value) changed = true;
-      next[key] = cleaned;
+      entries.push([key, cleaned]);
       continue;
     }
     const cleaned = sanitizeAttributionInData(value, depth + 1);
     if (cleaned !== value) changed = true;
-    next[key] = cleaned;
+    entries.push([key, cleaned]);
   }
-  return changed ? next : data;
+  // fromEntries defines own properties, so a `__proto__` key stays plain data.
+  return changed ? Object.fromEntries(entries) : data;
 }
 
 /**
@@ -1550,7 +1616,7 @@ export class ItemsService {
   }
 
   async get(user: AuthUser, id: string, opts: { includeTrashed?: boolean } = {}) {
-    const item = await this.prisma.item.findUnique({
+    const found = await this.prisma.item.findFirst({
       where: { id },
       include: {
         shares: true,
@@ -1567,7 +1633,10 @@ export class ItemsService {
         },
       },
     });
-    if (!item) throw new NotFoundException('Item not found');
+    if (!found) throw new NotFoundException('Item not found');
+    // A public item of another org comes back with no owner under the
+    // org lock; its owner's name is public, so fill it.
+    const [item] = (await fillPublicCredits(this.prisma, [found])) as [typeof found];
     // Trashed items are invisible to anyone except the owner and org admins,
     // and only when they explicitly ask for trashed items. This keeps a
     // soft-deleted item out of the normal read path entirely.
@@ -1903,9 +1972,10 @@ export class ItemsService {
       if (opts.clientKeys) {
         await assertKeysAttachable(
           this.prisma,
-          user.id,
+          user,
           itemDataStorageKeys(resolvedData),
         );
+        await this.settleNewKeys(itemDataStorageKeys(resolvedData), [], user.orgId);
       }
       // The creator owns the item, so the code it starts with is theirs.
       // Overwrites anything the client sent for the server-owned field.
@@ -1930,6 +2000,10 @@ export class ItemsService {
         resolvedData,
       ) as Prisma.InputJsonValue;
       resolvedData = stripUnsafeThemeTokens(
+        input.type,
+        resolvedData,
+      ) as Prisma.InputJsonValue;
+      resolvedData = stripServerBasemapFields(
         input.type,
         resolvedData,
       ) as Prisma.InputJsonValue;
@@ -1976,6 +2050,9 @@ export class ItemsService {
           });
       }
       throw err;
+    }
+    if (opts.clientKeys) {
+      await this.recordAttachedKeys(itemDataStorageKeys(resolvedData), [], user.orgId, row.id);
     }
     // Phase 2.5: data_layer items no longer pre-provision per-layer
     // PostGIS tables. The engine substrate writes feature
@@ -2187,7 +2264,7 @@ export class ItemsService {
         visited.add(depId);
         let node = nodes.get(depId);
         if (node === undefined) {
-          node = await this.prisma.item.findUnique({
+          node = await this.prisma.item.findFirst({
             where: { id: depId },
             include: { shares: true },
           });
@@ -2362,6 +2439,64 @@ export class ItemsService {
   }
 
   /**
+   * "Save as template" for an app (#839). Anyone who can read an app
+   * and create items can save its blueprint as a private app_template.
+   *
+   * The template is a new item, so every reference in it is new and
+   * would be checked like any create. An app keeps references that were
+   * valid when they were saved, and the item may have been deleted or
+   * unshared since; refusing the whole template for that left the author
+   * with no way forward but finding the id by hand. As Save as does for
+   * maps, references the caller cannot read are left out and their ids
+   * returned, with nothing more about those items.
+   *
+   * `data` carries the builder's live state, so unsaved changes go into
+   * the template. Without it the template is the app as last saved.
+   */
+  async saveAppAsTemplate(
+    user: AuthUser,
+    id: string,
+    input: { title: string; data?: unknown },
+  ) {
+    const source = await this.get(user, id);
+    if (source.type !== 'web_app') {
+      throw new BadRequestException('Only apps can be saved as a template.');
+    }
+    const base = input.data !== undefined ? input.data : source.data;
+    if (!base || typeof base !== 'object' || Array.isArray(base)) {
+      throw new BadRequestException('App data must be an object.');
+    }
+    const refs = referencedItemIds({ type: 'app_template', data: base });
+    const hidden =
+      refs.length > 0 ? await this.unreadableItemIds(user, refs) : new Set<string>();
+    const omittedItemIds = refs.filter((ref) => hidden.has(ref));
+    const data =
+      omittedItemIds.length > 0 ? withoutReferences(base, new Set(omittedItemIds)) : base;
+    const created = await this.create(
+      user,
+      {
+        type: 'app_template',
+        title: input.title,
+        description: `Saved from ${source.title}`,
+        tags: ['user-saved'],
+        data: data as Prisma.InputJsonValue,
+        access: 'private',
+      },
+      {
+        clientKeys: true,
+        checkedReferenceIds: refs.filter((ref) => !hidden.has(ref)),
+      },
+    );
+    return {
+      ...created,
+      omittedItemIds,
+      warnings: omittedItemIds.map(
+        (ref) => `A reference to item ${ref} was left out: the item was not found.`,
+      ),
+    };
+  }
+
+  /**
    * The caller's read scope on one layer of a data layer item, from
    * the shared resolver. `layerKey` picks a v3 sublayer's
    * editingPolicy; a v1/v2 item reads it from item.data.
@@ -2475,7 +2610,7 @@ export class ItemsService {
               changed = true;
               return rest;
             }
-            const item = await this.prisma.item.findUnique({ where: { id: src.itemId } });
+            const item = await this.prisma.item.findFirst({ where: { id: src.itemId } });
             if (!item) return rest;
             const prepared = await prepareExpressionData({
               prisma: this.prisma,
@@ -2587,7 +2722,7 @@ export class ItemsService {
     user: AuthUser,
     itemId: string,
   ): Promise<void> {
-    const node = await this.prisma.item.findUnique({
+    const node = await this.prisma.item.findFirst({
       where: { id: itemId },
       include: { shares: true },
     });
@@ -2632,7 +2767,7 @@ export class ItemsService {
     let immediate: NodeRow | null = null;
     while (currentId !== null) {
       const id: string = currentId;
-      const node: NodeRow | null = await this.prisma.item.findUnique({
+      const node: NodeRow | null = await this.prisma.item.findFirst({
         where: { id },
         include: { shares: true },
       });
@@ -3095,6 +3230,14 @@ export class ItemsService {
     // A save may keep the references the item already holds, even to
     // an item the author can no longer read; every new one must be
     // readable by the author (item-references.ts).
+    // Only a changed value is checked: a full-item save that sends the
+    // stored boundary back must keep working.
+    if (input.publicGeoBoundaryId !== (tierFields.publicGeoBoundaryId ?? null)) {
+      await this.assertBoundaryBelongs(item.orgId, input.publicGeoBoundaryId);
+    }
+    if (input.orgGeoBoundaryId !== (tierFields.orgGeoBoundaryId ?? null)) {
+      await this.assertBoundaryBelongs(item.orgId, input.orgGeoBoundaryId);
+    }
     if (
       input.data !== undefined ||
       input.publicGeoBoundaryId !== undefined ||
@@ -3127,7 +3270,14 @@ export class ItemsService {
     // first so an admin can revert within the retention window.
     // Non-data updates (title / tags / access / thumbnail) skip the
     // snapshot since reverting those is trivially an edit away.
-    if (input.data !== undefined && item.type === 'data_layer') {
+    // A map or an app is snapshotted only when the caller names the save
+    // (an AI change, and the undo of one). Its editor saves often, and each
+    // snapshot would push an older one out of the per-item cap.
+    if (
+      input.data !== undefined &&
+      (item.type === 'data_layer' ||
+        (opts.snapshotNote !== undefined && (item.type === 'map' || item.type === 'web_app')))
+    ) {
       await this.snapshots.snapshot(id, user.id, opts.snapshotNote ?? 'pre-update');
     }
     // For derived_layer updates that touch the recipe, validate +
@@ -3163,9 +3313,14 @@ export class ItemsService {
     if (opts.clientKeys && nextData !== undefined) {
       await assertKeysAttachable(
         this.prisma,
-        user.id,
+        user,
         itemDataStorageKeys(nextData),
         itemDataStorageKeys(item.data),
+      );
+      await this.settleNewKeys(
+        itemDataStorageKeys(nextData),
+        itemDataStorageKeys(item.data),
+        item.orgId,
       );
     }
     // A scheduled script runs with its owner's key. Record who wrote the
@@ -3253,7 +3408,8 @@ export class ItemsService {
 
     // Round-trip footgun normalizer: any bare-MinIO URL pointing at
     // a private-prefix object (`item-file`, `item-tile-layer`,
-    // `feature-attachment`) inside data_json gets rewritten to the
+    // `feature-attachment`, in either key layout) inside data_json
+    // gets rewritten to the
     // api-mediated download path on save.  Migration
     // `20260518230000_rewrite_storage_urls_to_api` (+ its nested
     // follow-up) did this once at the bucket-split rollover, but
@@ -3269,14 +3425,7 @@ export class ItemsService {
     // direct MinIO URL because the bucket policy still allows
     // anonymous GET on those.
     if (nextData !== undefined) {
-      const asText = JSON.stringify(nextData);
-      const rewritten = asText.replace(
-        /"https?:\/\/[^/"]+\/[^/"]+\/(item-file|item-tile-layer|feature-attachment)\/([0-9a-f-]+)"/g,
-        '"/api/portal/storage/private/$1/$2"',
-      );
-      if (rewritten !== asText) {
-        nextData = JSON.parse(rewritten) as Prisma.InputJsonValue;
-      }
+      nextData = rewriteBareStorageUrls(nextData, bareUrlBasesFromEnv());
     }
 
     // Last transform before the row is written, so nothing downstream
@@ -3286,6 +3435,7 @@ export class ItemsService {
     if (nextData !== undefined) {
       nextData = sanitizeAttributionInData(nextData) as Prisma.InputJsonValue;
       nextData = stripUnsafeThemeTokens(item.type, nextData) as Prisma.InputJsonValue;
+      nextData = stripServerBasemapFields(item.type, nextData) as Prisma.InputJsonValue;
     }
     if (item.type === 'service' && nextData !== undefined) {
       await assertPostgisHostOnSave(item.data, nextData);
@@ -3300,7 +3450,7 @@ export class ItemsService {
       credentialTarget(item.data) !== credentialTarget(nextData) &&
       !this.sharing.canAdmin(user, item)
     ) {
-      const stored = await this.prisma.itemCredential.findUnique({
+      const stored = await this.prisma.itemCredential.findFirst({
         where: { itemId: id },
         select: { itemId: true },
       });
@@ -3309,6 +3459,19 @@ export class ItemsService {
           'This item has a stored credential. Only its owner or an org admin can change where it connects.',
         );
       }
+    }
+
+    // A basemap's provider key goes to the host its URL names. When that
+    // host changes, the stored key is dropped so it is not sent to a new
+    // host; whoever moved it enters the key again for the new provider.
+    if (
+      item.type === 'basemap' &&
+      nextData !== undefined &&
+      credentialTarget(item.data) !== credentialTarget(nextData)
+    ) {
+      await this.prisma.itemCredential.deleteMany({
+        where: { itemId: id, authKind: 'api_key' },
+      });
     }
 
     // The cached extent is rewritten from the data blob only when the
@@ -3401,6 +3564,14 @@ export class ItemsService {
       }
       return writeItem(tx);
     });
+    if (opts.clientKeys && nextData !== undefined) {
+      await this.recordAttachedKeys(
+        itemDataStorageKeys(nextData),
+        itemDataStorageKeys(item.data),
+        updated.orgId,
+        id,
+      );
+    }
     // A layer's or map's extent is not in its blob, so the save above
     // left the stored bbox alone. Recompute it in the background in
     // case the change moved it (a sublayer or a map layer removed).
@@ -3468,10 +3639,11 @@ export class ItemsService {
       try {
         const orphanedKeys = await this.offlinePackages.pruneMissingAreas(
           id,
+          updated.orgId,
           keepIds,
         );
         for (const key of orphanedKeys) {
-          await this.storage.deleteObject(key).catch(() => {});
+          await this.storage.deleteObject(key, orgOwner(updated.orgId)).catch(() => {});
         }
       } catch (err) {
         this.log.warn(
@@ -3516,7 +3688,7 @@ export class ItemsService {
     const out = new Set<string>([ownerId]);
     const others = [...new Set(reported)].filter((id) => id !== ownerId);
     if (others.length === 0 || !this.authSync) return [...out];
-    const item = await this.prisma.item.findUnique({
+    const item = await this.prisma.item.findFirst({
       where: { id: dataCollectionId },
       include: { shares: true },
     });
@@ -3543,7 +3715,7 @@ export class ItemsService {
       // to fan out to deployments the changing admin may not own.
       // Instead, do the same BFS walk against every referencer
       // type in the org, scoped by the changed item's orgId.
-      const target = await this.prisma.item.findUnique({
+      const target = await this.prisma.item.findFirst({
         where: { id: args.dataLayerId },
         select: { orgId: true, title: true },
       });
@@ -3606,7 +3778,7 @@ export class ItemsService {
       // Display name of the admin who made the change. Falls back
       // to "An admin" so the email never reads "undefined just
       // changed...".
-      const changedRow = await this.prisma.user.findUnique({
+      const changedRow = await this.prisma.user.findFirst({
         where: { id: args.changedBy.id },
         select: { fullName: true, username: true },
       });
@@ -3875,19 +4047,19 @@ export class ItemsService {
     // The target is always in restoreIds because canAdmin already
     // passed above; updateMany also clears deletedCohortId so a
     // future redelete starts a fresh cohort.
-    await this.prisma.$transaction([
-      this.prisma.item.updateMany({
+    await this.prisma.$transaction(async (tx) => {
+      await tx.item.updateMany({
         where: { id: { in: [...clash] } },
         data: { seedKind: null },
-      }),
-      this.prisma.item.updateMany({
+      });
+      await tx.item.updateMany({
         where: { id: { in: restoreIds } },
         data: { deletedAt: null, deletedCohortId: null },
-      }),
-    ]);
+      });
+    });
     // Return the originally-requested row in its restored state so
     // the caller sees the same shape `update` would have returned.
-    return this.prisma.item.findUnique({ where: { id } });
+    return this.prisma.item.findFirst({ where: { id } });
   }
 
   /**
@@ -3926,7 +4098,7 @@ export class ItemsService {
     if (!this.sharing.canAdmin(user, item)) {
       throw new ForbiddenException('Only the owner or an org admin can purge an item');
     }
-    await this.tearDownItemBackingStorage(item.id, item.type, item.data);
+    await this.tearDownItemBackingStorage(item.id, item.type, item.data, item.orgId);
     await this.detachPurgedItemReferences(id);
     await this.prisma.item.delete({ where: { id } });
   }
@@ -3951,11 +4123,64 @@ export class ItemsService {
    * Other item types (map, web_app, dashboard, ...) carry only
    * metadata in item.data and don't need backing-storage cleanup.
    */
+  /**
+   * Put uploads an item now names, and did not before, in the usage
+   * ledger at the size the store reports. Best effort: the object is
+   * stored either way, and the daily reconcile records anything
+   * missed here.
+   */
+  /**
+   * Before an item is saved with uploads it did not name before, check
+   * each upload's real size against the org's storage limit. A refused
+   * upload is deleted and the save fails with the 413, so no item
+   * points at a file that is gone. Does nothing without a limit.
+   */
+  private async settleNewKeys(keys: string[], before: string[], orgId: string): Promise<void> {
+    const had = new Set(before);
+    await this.storage.settleUploads(
+      keys.filter((k) => !had.has(k)),
+      orgOwner(orgId),
+    );
+  }
+
+  private async recordAttachedKeys(
+    keys: string[],
+    before: string[],
+    orgId: string,
+    itemId: string,
+  ): Promise<void> {
+    const had = new Set(before);
+    for (const key of new Set(keys)) {
+      if (had.has(key)) continue;
+      try {
+        // The size was checked against the limit before the item was
+        // saved (settleNewKeys), so this only records it. Settling
+        // again here could delete a file the saved item points at.
+        const owner = orgOwner(orgId);
+        const size = await this.storage.headObjectSize(key, owner);
+        if (size !== null) await this.storage.recordStoredSize(key, owner, size, itemId);
+      } catch (err) {
+        this.log.warn(
+          `usage ledger: could not record ${key}: ${err instanceof Error ? err.message : err}`,
+        );
+      }
+    }
+  }
+
   async tearDownItemBackingStorage(
     itemId: string,
     itemType: ItemType,
     itemData: unknown,
+    orgId?: string,
   ): Promise<void> {
+    // The org the item's objects belong to. The storage owner check
+    // refuses to delete a key of any other org.
+    const ownerOrg =
+      orgId ??
+      (
+        await this.prisma.item.findFirst({ where: { id: itemId }, select: { orgId: true } })
+      )?.orgId;
+    const owner = ownerOrg ? orgOwner(ownerOrg) : null;
     if (itemType === 'geocoding_service') {
       // Its search indexes sit on the shared observation table and
       // slow every write there. Nothing else drops them.
@@ -3973,8 +4198,8 @@ export class ItemsService {
         select: { storageKey: true },
       });
       for (const row of rows) {
-        if (row.storageKey) {
-          await this.storage.deleteObject(row.storageKey).catch(() => {});
+        if (row.storageKey && owner) {
+          await this.storage.deleteObject(row.storageKey, owner).catch(() => {});
         }
       }
     }
@@ -4005,6 +4230,8 @@ export class ItemsService {
           },
           { maxWait: 10_000, timeout: PURGE_TX_TIMEOUT_MS },
         );
+        // The rows are gone: take the layers off the org's feature usage.
+        if (ownerOrg) await forgetItemFeatureUsage(this.prisma, itemId, ownerOrg);
       } else if (data?.storageType === 'postgis') {
         // v2 legacy: per-item table. Drop it so the storage shrinks
         // immediately (DROP TABLE returns disk faster than DELETE).
@@ -4053,7 +4280,8 @@ export class ItemsService {
           // object (rows from before attach paths checked
           // ownership). Leave it; the orphan sweep reclaims it once
           // nothing does.
-          await deleteIfUnreferenced(this.prisma, this.storage, key, {
+          if (!owner) continue;
+          await deleteIfUnreferenced(this.prisma, this.storage, key, owner, {
             itemId,
           });
         } catch (err) {
@@ -4109,6 +4337,33 @@ export class ItemsService {
   }
 
   /**
+   * A tier or share boundary must belong with the item it clips: a
+   * geo_boundary of the item's own org, or a public one (the rule
+   * `?clip=` uses). Anything else, another org's private boundary or a
+   * missing one, is refused with the same answer, so a save cannot be
+   * used to probe boundaries of other orgs. Null, undefined and an
+   * unchanged value need no check.
+   */
+  private async assertBoundaryBelongs(
+    itemOrgId: string,
+    boundaryId: string | null | undefined,
+  ): Promise<void> {
+    if (!boundaryId) return;
+    const ok = await runAsSystem('boundary-belongs', async () =>
+      this.prisma.item.findFirst({
+        where: {
+          id: boundaryId,
+          type: 'geo_boundary',
+          deletedAt: null,
+          OR: [{ orgId: itemOrgId }, { access: 'public' }],
+        },
+        select: { id: true },
+      }),
+    );
+    if (!ok) throw new BadRequestException('Boundary not found.');
+  }
+
+  /**
    * Remove a now-purged item id from every list that still names it.
    *
    * Soft-delete deliberately does NOT do this, so restoring from the
@@ -4130,8 +4385,13 @@ export class ItemsService {
    * constraint.
    */
   async detachPurgedItemReferences(deletedItemId: string): Promise<void> {
-    await this.spliceFromFolders(deletedItemId);
-    await this.spliceFromLandingFeatured(deletedItemId);
+    // Both splices cover every org, so they run as system work: under
+    // the row lock a purge in one org would miss another org's folders
+    // and landing pages, and the folder scan would skip its index.
+    await runAsSystem('purge-detach', async () => {
+      await this.spliceFromFolders(deletedItemId);
+      await this.spliceFromLandingFeatured(deletedItemId);
+    });
   }
 
   /**
@@ -4234,7 +4494,7 @@ export class ItemsService {
       if (typeof sourceId !== 'string' || sourceId.length === 0) {
         return { type: 'FeatureCollection', features: [] };
       }
-      const source = await this.prisma.item.findUnique({
+      const source = await this.prisma.item.findFirst({
         where: { id: sourceId },
         include: { shares: true },
       });
@@ -4253,7 +4513,7 @@ export class ItemsService {
       });
       for (const depId of pipelineDeps.itemIds) {
         if (depId === sourceId) continue;
-        const other = await this.prisma.item.findUnique({
+        const other = await this.prisma.item.findFirst({
           where: { id: depId },
           include: { shares: true },
         });
@@ -4565,7 +4825,7 @@ export class ItemsService {
     // Target user must exist AND be in the same org. Cross-org
     // reassignment is out of scope: that would leak content across
     // org boundaries.
-    const newOwner = await this.prisma.user.findUnique({
+    const newOwner = await this.prisma.user.findFirst({
       where: { id: input.newOwnerId },
       select: {
         id: true,
@@ -4747,6 +5007,7 @@ export class ItemsService {
       );
     }
     await this.assertPrincipalExists(input.principalType, input.principalId, item.orgId);
+    await this.assertBoundaryBelongs(item.orgId, input.geoBoundaryId);
     // Build the update payload conditionally so an undefined field
     // doesn't overwrite a previously-set value. `null` is the explicit
     // "clear" signal and DOES pass through to Prisma.
@@ -4803,13 +5064,11 @@ export class ItemsService {
     // one) so we only notify on first creation. An author tweaking
     // a permission or expiry on an existing share shouldn't spam
     // the recipient with another email.
-    const existing = await this.prisma.itemShare.findUnique({
+    const existing = await this.prisma.itemShare.findFirst({
       where: {
-        itemId_principalType_principalId: {
-          itemId: id,
-          principalType: input.principalType,
-          principalId: input.principalId,
-        },
+        itemId: id,
+        principalType: input.principalType,
+        principalId: input.principalId,
       },
       select: { itemId: true },
     });
@@ -4838,7 +5097,7 @@ export class ItemsService {
         input.principalType,
         input.principalId,
       );
-      const sharer = await this.prisma.user.findUnique({
+      const sharer = await this.prisma.user.findFirst({
         where: { id: user.id },
         select: { fullName: true, username: true },
       });
@@ -5144,7 +5403,7 @@ export class ItemsService {
     );
     // Same redaction as list() and get(): a folder is just another way
     // to reach these rows and must not show more than either does.
-    return rows.map((r) =>
+    return (await fillPublicCredits(this.prisma, rows)).map((r) =>
       this.stripShareRoster(user, this.redactRow(user, r)),
     );
   }
@@ -5606,7 +5865,7 @@ export function keepTileWorkerFields(prev: unknown, next: unknown): unknown {
 }
 
 /** A report template's data, checked, or a 400. */
-function reportTemplateDataOrThrow(data: unknown) {
+export function reportTemplateDataOrThrow(data: unknown) {
   const r = normalizeReportTemplate(data);
   if ('error' in r) throw new BadRequestException(r.error);
   return r.data;

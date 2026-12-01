@@ -12,8 +12,9 @@ field collection, and QGIS. It is not a full ArcGIS Online replacement,
 and it is not a drop-in for Experience Builder, Survey123, Field Maps,
 or enterprise identity depth.
 
-**Status:** [v1.7.0](./CHANGELOG.md). The public surface follows
-[semantic versioning](./docs/VERSIONING.md). For what ships today, see
+**Status:** [v2.0.0](./CHANGELOG.md). The public surface follows
+[semantic versioning](./docs/VERSIONING.md), with a new release on the
+second Tuesday of each month. For what ships today, see
 [docs/walkthrough.md](./docs/walkthrough.md) and the
 [changelog](./CHANGELOG.md). Store-listed native mobile apps are not
 part of 1.0; the field PWA is the supported field client.
@@ -119,6 +120,7 @@ Start here:
 - [docs/walkthrough.md](./docs/walkthrough.md) — features today
 - [CONTRIBUTING.md](./CONTRIBUTING.md) — how to contribute
 - [docs/deployment.md](./docs/deployment.md) — install and operate
+- [docs/AI-ASSISTED-DEVELOPMENT.md](./docs/AI-ASSISTED-DEVELOPMENT.md): how AI is used to build GratisGIS
 
 Deeper references live under [`docs/`](./docs/) (architecture, data
 model, sharing, auth, design system, sample data, discoverability).

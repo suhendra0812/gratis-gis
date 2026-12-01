@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { Injectable, Logger, type OnModuleInit } from '@nestjs/common';
 
+import { runAsOrg, runAsSystem } from '../common/tenant-context.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { AiConfigService } from './ai-config.service.js';
 import { isAiProviderId, type AiProviderId } from './providers.js';
@@ -48,22 +49,29 @@ export class AiBootstrapService implements OnModuleInit {
       'gratis-gis';
 
     try {
-      const org = await this.prisma.organization.findUnique({
-        where: { slug: orgSlug },
-        select: { id: true },
+      // Boot has no organization yet, so the lookup is system work: the
+      // organization and user tables show an org its own rows only.
+      const found = await runAsSystem('ai-bootstrap', async () => {
+        const org = await this.prisma.organization.findFirst({
+          where: { slug: orgSlug },
+          select: { id: true },
+        });
+        if (!org) return { org: null, admin: null };
+        const admin = await this.prisma.user.findFirst({
+          where: { orgId: org.id, orgRole: 'admin', deletedAt: null, disabledAt: null },
+          select: { id: true },
+          orderBy: { createdAt: 'asc' },
+        });
+        return { org, admin };
       });
+      const org = found.org;
       if (!org) {
         this.log.warn(
           `AI bootstrap: organization slug "${orgSlug}" not found; skipping.`,
         );
         return;
       }
-
-      const admin = await this.prisma.user.findFirst({
-        where: { orgId: org.id, orgRole: 'admin', deletedAt: null, disabledAt: null },
-        select: { id: true },
-        orderBy: { createdAt: 'asc' },
-      });
+      const admin = found.admin;
       if (!admin) {
         this.log.warn(
           `AI bootstrap: no admin user in org "${orgSlug}"; skipping.`,
@@ -81,7 +89,9 @@ export class AiBootstrapService implements OnModuleInit {
         input.baseUrl = baseUrl;
       }
 
-      const saved = await this.config.save(org.id, admin.id, input);
+      const saved = await runAsOrg(org.id, () =>
+        this.config.save(org.id, admin.id, input),
+      );
       this.log.log(
         `AI bootstrap applied for org "${orgSlug}" ` +
           `(provider=${saved.provider}, model=${saved.model}, configured=${saved.configured}).`,
@@ -99,7 +109,7 @@ function defaultModel(provider: AiProviderId): string {
     case 'openai':
       return 'gpt-4o-mini';
     case 'anthropic':
-      return 'claude-haiku-4-5';
+      return 'claude-haiku-5-5';
     case 'xai':
       return 'grok-3-mini';
     case 'openai-compatible':

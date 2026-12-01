@@ -2391,6 +2391,7 @@ export function MapEditor({
             mapLayers={map.layers}
             onDrawActiveChange={onClickToolActive}
             shared={sharedWhatsHere}
+            itemId={itemId}
             markup={
               !scratch && currentUser
                 ? {

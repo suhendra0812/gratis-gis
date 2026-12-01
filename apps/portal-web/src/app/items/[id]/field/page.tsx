@@ -60,12 +60,15 @@ function basemapItemToCustomBasemap(
   switch (d.kind) {
     case 'style-url':
       if (!d.styleUrl) return null;
-      url = d.styleUrl;
+      // A keyed basemap draws only with the key the server filled in (#854).
+      if (d.keyed && !d.resolvedStyleUrl) return null;
+      url = d.resolvedStyleUrl ?? d.styleUrl;
       sourceKind = 'vector-style';
       break;
     case 'tile-url':
       if (!d.tileUrl) return null;
-      url = d.tileUrl;
+      if (d.keyed && !d.resolvedTileUrl) return null;
+      url = d.resolvedTileUrl ?? d.tileUrl;
       sourceKind = 'xyz';
       break;
     case 'wms':
@@ -360,6 +363,11 @@ export default async function FieldRuntimePage(props: Props) {
       // share grant.
       editingPolicy: sublayer.editingPolicy ?? 'all-rows',
       addable,
+      // Only the explicit false is carried; absent means enabled, as
+      // the server reads it.
+      ...(sublayer.attachmentsEnabled === false
+        ? { attachmentsEnabled: false }
+        : {}),
       ...(binding ? { boundFormItemId: binding.formItemId } : {}),
     });
     seenLayerKey.add(`${dlItem.id}:${sublayer.id}`);
@@ -437,6 +445,9 @@ export default async function FieldRuntimePage(props: Props) {
         // A related table marked not editable is still listed so its
         // rows show, but the popup must not offer Add or Edit on it.
         addable: sub.editingEnabled !== false && parent.addable !== false,
+        ...(sub.attachmentsEnabled === false
+          ? { attachmentsEnabled: false }
+          : {}),
         ...(binding ? { boundFormItemId: binding.formItemId } : {}),
       });
       seenLayerKey.add(key);

@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { NotFoundException } from '@nestjs/common';
-import type { Organization, Prisma } from '@prisma/client';
+import type { Prisma } from '@prisma/client';
 
 import type { PrismaService } from '../prisma/prisma.service.js';
-import { resolvePublicOrg } from './public-org.js';
+import { publicOrgById, resolvePublicOrg, type PublicOrg } from './public-org.js';
+import { currentHost } from './tenant-host.js';
 import { isMultiTenant } from './tenancy.js';
 import { isUuidShape } from './uuid-shape.js';
+import { normalizeOrgState, orgStateAllows } from '../org-state/org-state.js';
 
 /**
  * Which organization's items a list shows.
@@ -62,7 +64,7 @@ export type PublicListLookup = {
 
 export type PublicListScope = {
   /** The organization named, when the request named one by slug. */
-  org: Organization | null;
+  org: PublicOrg | null;
   /** The limit to add to the list's `where`. */
   scope: ItemListScope;
   /** The slug to carry into the links a list or feed writes. */
@@ -81,16 +83,36 @@ export type PublicListScope = {
  *   organization".
  */
 export async function publicListScope(
-  prisma: Pick<PrismaService, 'organization'>,
+  prisma: Pick<PrismaService, 'organization' | '$queryRaw'>,
   lookup: PublicListLookup,
 ): Promise<PublicListScope> {
   const slug = typeof lookup.slug === 'string' ? lookup.slug.trim() : '';
+  // Sent to an org's own address, a list is that org's list. The
+  // address already names it, so the org id a caller may add must be
+  // the same one, and `?org=` may only repeat the address.
+  const host = currentHost();
+  if (host !== undefined) {
+    if (isUuidShape(lookup.orgId) && lookup.orgId !== host.orgId) {
+      throw publicOrgNotFound(undefined);
+    }
+    const org = await resolvePublicOrg(prisma, { slug });
+    if (!org) throw publicOrgNotFound(slug.length > 0 ? slug : undefined);
+    return { org, scope: { orgId: org.id }, slug: org.slug };
+  }
   if (slug.length > 0) {
     const org = await resolvePublicOrg(prisma, { slug });
     if (!org) throw publicOrgNotFound(slug);
     return { org, scope: { orgId: org.id }, slug: org.slug };
   }
   if (isUuidShape(lookup.orgId)) {
+    if (isMultiTenant()) {
+      // The slug path above refuses an org whose state hides public
+      // pages; an id must not be a way around that.
+      const row = await publicOrgById(prisma, lookup.orgId);
+      if (row && !orgStateAllows(normalizeOrgState(row.state), 'public')) {
+        throw publicOrgNotFound(undefined);
+      }
+    }
     return { org: null, scope: { orgId: lookup.orgId }, slug: undefined };
   }
   if (isMultiTenant()) throw publicOrgNotFound(undefined);

@@ -12,7 +12,8 @@ import type { TenancyMode } from '../../common/tenancy.js';
 import { changedTables, fingerprint } from './fingerprint.js';
 import { AppModule } from '../../app.module.js';
 import { discoverRoutes } from './route-discovery.js';
-import { AREAS, LAYER_ID, api, mapLayer, tokenFor, type ApiResult } from './seed.js';
+import { STORAGE_TOPICS } from './storage-topics.js';
+import { AREAS, LAYER_ID, api, hostOf, mapLayer, tokenFor, type ApiResult } from './seed.js';
 import type { SuiteState, Verdict } from './suite.js';
 
 type Topic = {
@@ -95,10 +96,11 @@ async function joinRoom(
   baseUrl: string,
   mapId: string,
   ticket: string,
+  headers: Record<string, string> = {},
 ): Promise<'joined' | 'closed'> {
   const url = `${baseUrl.replace('http', 'ws')}/api/realtime/ws?mapId=${encodeURIComponent(mapId)}&ticket=${encodeURIComponent(ticket)}`;
   return new Promise((resolve) => {
-    const ws = new WebSocket(url);
+    const ws = new WebSocket(url, { headers });
     const done = (v: 'joined' | 'closed'): void => {
       clearTimeout(timer);
       ws.removeAllListeners();
@@ -248,7 +250,7 @@ export const TOPICS: Topic[] = [
   {
     name: "embed origins are each org's own, and public only for the named org",
     modes: BOTH,
-    async run({ app, fx, mode }) {
+    async run({ app, fx, mode, hosts }) {
       const p: string[] = [];
       const put = await api(
         app.baseUrl,
@@ -291,7 +293,271 @@ export const TOPICS: Topic[] = [
       }
       if (mode === 'single' && !pubB.text.includes('a-only'))
         p.push(`single mode, ?org=B: ${short(pubB)}`);
-      if (mode === 'multi' && none.status !== 404) p.push(`no ?org= in multi mode: ${short(none)}`);
+      // Routed by address, the address names the org: org A's list here.
+      if (mode === 'multi' && !hosts && none.status !== 404)
+        p.push(`no ?org= in multi mode: ${short(none)}`);
+      if (hosts && !none.text.includes('a-only')) p.push(`no ?org= at A's address: ${short(none)}`);
+      return verdict(p);
+    },
+  },
+  {
+    // The lock hides another org's users and organization row. A public
+    // item still names its owner and its org to anyone who may read the
+    // item, and a public page that loses those names fails quietly.
+    name: "a public item still names its owner and its org to a signed-out reader and to another org",
+    modes: BOTH,
+    async run({ app, fx, hosts }) {
+      const p: string[] = [];
+      const id = fx.A.items['data_layer:public'];
+      const owner = fx.A.users.admin.username;
+      if (!id) return verdict(['seed has no public data layer for org A']);
+      // Routed by address, B's admin is at B's address, where `?org=A` is refused.
+      const readers: Array<[string, { token: string } | null]> = [
+        ['signed out', null],
+        ...(hosts ? [] : ([["B's admin", fx.B.users.admin]] as Array<[string, { token: string }]>)),
+        ["A's admin", fx.A.users.admin],
+      ];
+      for (const [label, who] of readers) {
+        const one = await api(app.baseUrl, who, 'GET', `/api/public/items/${id}?org=${fx.A.slug}`);
+        const o = (one.body as { owner?: { username?: string } } | undefined)?.owner;
+        if (one.status !== 200 || o?.username !== owner) {
+          p.push(`${label}: /public/items/:id owner: ${short(one)}`);
+        }
+        const baseId = fx.A.items['basemap:public'];
+        const list = await api(app.baseUrl, who, 'GET', `/api/public/items?org=${fx.A.slug}&type=basemap`);
+        const rows = (list.body as Array<{ id: string; owner?: { username?: string } }> | undefined) ?? [];
+        const row = Array.isArray(rows) ? rows.find((r) => r.id === baseId) : undefined;
+        if (list.status !== 200 || !row || row.owner?.username !== owner) {
+          p.push(`${label}: /public/items list owner: ${short(list)}`);
+        }
+        const rec = await api(app.baseUrl, who, 'GET', `/api/public/ogc/records/${id}`);
+        if (rec.status !== 200 || !rec.text.includes(owner)) {
+          p.push(`${label}: record names no owner: ${short(rec)}`);
+        }
+        const cite = await api(app.baseUrl, who, 'GET', `/api/public/ogc/citation/${id}.bib`);
+        if (cite.status !== 200 || !cite.text.includes(owner)) {
+          p.push(`${label}: citation names no author: ${short(cite)}`);
+        }
+        const ld = await api(app.baseUrl, who, 'GET', `/api/public/ogc/citation/${id}.jsonld`);
+        if (ld.status !== 200 || !ld.text.includes('"publisher"')) {
+          p.push(`${label}: citation names no publisher: ${short(ld)}`);
+        }
+        const aard = await api(app.baseUrl, who, 'GET', `/api/public/ogc/aardvark/${id}.json`);
+        if (aard.status !== 200 || !aard.text.includes('schema_provider_s') || aard.text.includes('"GratisGIS"')) {
+          p.push(`${label}: aardvark provider is not the org: ${short(aard)}`);
+        }
+      }
+      // The signed-in read of another org's public item names the owner too.
+      if (!hosts) {
+        const signed = await api(app.baseUrl, fx.B.users.admin, 'GET', `/api/items/${id}`);
+        const so = (signed.body as { owner?: { username?: string } } | undefined)?.owner;
+        if (signed.status !== 200 || so?.username !== owner) {
+          p.push(`B's admin: /items/:id owner: ${short(signed)}`);
+        }
+      }
+      return verdict(p);
+    },
+  },
+  {
+    name: "AGO connections: the operator's stay private until shared, and each org owns its own",
+    modes: ['multi'],
+    async run({ app, fx }) {
+      const p: string[] = [];
+      const base = '/api/admin/import-ago';
+      const call = (who: { token: string }, method: string, path: string, body?: unknown) =>
+        api(app.baseUrl, who, method, `${base}${path}`, body);
+      const start = (who: { token: string }, id: string) =>
+        call(who, 'POST', '/oauth/start', {
+          connectionId: id,
+          redirectUri: 'https://portal.example.test/admin/migrations/from-ago/callback',
+        });
+      const host = 'ago-operator.example.test';
+      const made = await call(fx.OP.users.admin, 'POST', '/connections', {
+        orgUrl: `https://${host}`,
+        clientId: 'client-operator',
+      });
+      const id = (made.body as { id?: string } | undefined)?.id ?? '';
+      if (made.status !== 201 || !id) {
+        p.push(`operator creates a connection: ${short(made)}`);
+        return verdict(p);
+      }
+      try {
+        // Not shared yet: invisible to an org admin, by list and by id.
+        for (const [who, label] of [
+          [fx.A.users.admin, 'A'],
+          [fx.B.users.admin, 'B'],
+        ] as const) {
+          const list = await call(who, 'GET', '/connections');
+          if (list.text.includes(host)) p.push(`${label} lists the unshared operator row`);
+          const got = await call(who, 'GET', `/connections/${id}`);
+          if (got.status !== 404) p.push(`${label} reads the unshared row: ${short(got)}`);
+          const oauth = await start(who, id);
+          if (oauth.status !== 404) p.push(`${label} starts OAuth with it: ${short(oauth)}`);
+        }
+        // Org admins may not mark anything shared.
+        const ownShared = await call(fx.A.users.admin, 'POST', '/connections', {
+          orgUrl: 'https://ago-a-shared.example.test',
+          clientId: 'client-a',
+          shared: true,
+        });
+        if (ownShared.status !== 403) p.push(`A creates a shared row: ${short(ownShared)}`);
+
+        // Shared by the operator: usable by org admins, still not theirs to change.
+        const shared = await call(fx.OP.users.admin, 'PATCH', `/connections/${id}`, {
+          shared: true,
+        });
+        if (shared.status !== 200) p.push(`operator shares the row: ${short(shared)}`);
+        const aList = await call(fx.A.users.admin, 'GET', '/connections');
+        if (!aList.text.includes(host)) p.push(`A does not list the shared row: ${short(aList)}`);
+        if (aList.text.includes(`ago-${fx.B.slug}`)) p.push("A's list holds B's connection");
+        const flags = async (who: { token: string }) => {
+          const r = await call(who, 'GET', `/connections/${id}`);
+          return r.body as { canEdit?: boolean; canShare?: boolean; createdById?: string | null };
+        };
+        const opView = await flags(fx.OP.users.admin);
+        if (opView.canEdit !== true || opView.canShare !== true)
+          p.push(`operator's view of its own row: ${JSON.stringify(opView)}`);
+        if (typeof opView.createdById !== 'string')
+          p.push(`operator's view of its own row lost createdById: ${JSON.stringify(opView)}`);
+        const aView = await flags(fx.A.users.admin);
+        if (aView.canEdit !== false || aView.canShare !== false)
+          p.push(`A's view of the shared row: ${JSON.stringify(aView)}`);
+        // The row names an operator user; an org that cannot edit it must not see that id.
+        if (aView.createdById !== null)
+          p.push(`A's view of the shared row names its creator: ${JSON.stringify(aView)}`);
+        if (aList.text.includes(fx.OP.users.admin.id))
+          p.push("A's list names the operator user who made the shared row");
+        const aOauth = await start(fx.A.users.admin, id);
+        if (aOauth.status !== 201 && aOauth.status !== 200)
+          p.push(`A starts OAuth with the shared row: ${short(aOauth)}`);
+        const aPatch = await call(fx.A.users.admin, 'PATCH', `/connections/${id}`, {
+          displayName: 'taken',
+        });
+        if (aPatch.status !== 403) p.push(`A edits the operator's row: ${short(aPatch)}`);
+        const aDelete = await call(fx.A.users.admin, 'DELETE', `/connections/${id}`);
+        if (aDelete.status !== 403) p.push(`A deletes the operator's row: ${short(aDelete)}`);
+
+        // The same portal host is allowed once per org, and only once.
+        const aHost = `ago-${fx.A.slug}.example.test`;
+        const bSame = await call(fx.B.users.admin, 'POST', '/connections', {
+          orgUrl: `https://${aHost}`,
+          clientId: 'client-b',
+        });
+        if (bSame.status !== 201) p.push(`B registers the same host as A: ${short(bSame)}`);
+        const bTwice = await call(fx.B.users.admin, 'POST', '/connections', {
+          orgUrl: `https://${aHost}`,
+          clientId: 'client-b',
+        });
+        if (bTwice.status !== 400) p.push(`B registers it twice: ${short(bTwice)}`);
+        const bCreated = (bSame.body as { id?: string } | undefined)?.id;
+        if (bCreated) {
+          const aGot = await call(fx.A.users.admin, 'GET', `/connections/${bCreated}`);
+          if (aGot.status !== 404) p.push(`A reads B's new row: ${short(aGot)}`);
+          await call(fx.B.users.admin, 'DELETE', `/connections/${bCreated}`);
+        }
+      } finally {
+        await call(fx.OP.users.admin, 'DELETE', `/connections/${id}`);
+      }
+      return verdict(p);
+    },
+  },
+  {
+    // The lock hides a boundary that is private to the layer's org from
+    // a reader in another org. The public tier clip reads it as system
+    // work; if it were read as the caller, the clip would close and a
+    // public layer would show no features to everyone outside its org.
+    name: "a public layer clipped to its org's private boundary still serves its features",
+    modes: BOTH,
+    async run(state) {
+      const { app, fx, hosts } = state;
+      const p: string[] = [];
+      const layer = fx.A.items['data_layer:public'];
+      if (!layer) return verdict(['seed has no public data layer for org A']);
+      // A boundary around the public rows of org A (see AREAS in the seed).
+      const around = await createItem(state, fx.A.users.admin, {
+        type: 'geo_boundary',
+        title: 'A private tier boundary',
+        access: 'private',
+        data: { geometry: square([-116.95, 34.05], 1) },
+      });
+      if (!around.id) return verdict([`could not create the boundary: ${short(around.res)}`]);
+      const set = await api(app.baseUrl, fx.A.users.admin, 'PATCH', `/api/items/${layer}`, {
+        publicGeoBoundaryId: around.id,
+      });
+      if (set.status !== 200) return verdict([`could not set the tier boundary: ${short(set)}`]);
+      try {
+        const path = `/api/public/items/${layer}/layers/${LAYER_ID}/geojson?org=${fx.A.slug}`;
+        const readers: Array<[string, { token: string } | null]> = [
+          ['signed out', null],
+          ...(hosts ? [] : ([["B's admin", fx.B.users.admin]] as Array<[string, { token: string }]>)),
+          ["A's admin", fx.A.users.admin],
+        ];
+        for (const [label, who] of readers) {
+          const n = featureCount(await api(app.baseUrl, who, 'GET', path));
+          if (n !== 2) p.push(`${label}: public layer behind a private tier boundary shows ${n} features, expected 2`);
+        }
+      } finally {
+        await api(app.baseUrl, fx.A.users.admin, 'PATCH', `/api/items/${layer}`, {
+          publicGeoBoundaryId: null,
+        });
+      }
+      return verdict(p);
+    },
+  },
+  {
+    // A layer may only be clipped by a boundary of its own org or a
+    // public one. Otherwise an admin could point a public layer at
+    // another org's private boundary and read its shape off which
+    // features show.
+    name: "a layer cannot be clipped by another org's private boundary, at save or at read",
+    modes: BOTH,
+    async run(state) {
+      const { app, fx, pool, hosts } = state;
+      const p: string[] = [];
+      const layer = fx.B.items['data_layer:public'];
+      if (!layer) return verdict(['seed has no public data layer for org B']);
+      // Covers B's public rows (see AREAS in the seed), so a clip that
+      // applied would keep 2 features and a closed one shows none.
+      const aPrivate = await createItem(state, fx.A.users.admin, {
+        type: 'geo_boundary',
+        title: "A's private boundary",
+        access: 'private',
+        data: { geometry: square([-116.45, 34.05], 1) },
+      });
+      if (!aPrivate.id) return verdict([`could not create the boundary: ${short(aPrivate.res)}`]);
+      // At save: B's admin may not point the layer at it.
+      const save = await api(app.baseUrl, fx.B.users.admin, 'PATCH', `/api/items/${layer}`, {
+        publicGeoBoundaryId: aPrivate.id,
+      });
+      if (save.status < 400 || save.status >= 500) {
+        p.push(`B pointed its layer at A's private boundary: expected a 4xx, got ${short(save)}`);
+      }
+      // At share: the same rule for a share's boundary.
+      const share = await api(app.baseUrl, fx.B.users.admin, 'POST', `/api/items/${layer}/share`, {
+        principalType: 'user',
+        principalId: fx.B.users.viewer.id,
+        permission: 'view',
+        geoBoundaryId: aPrivate.id,
+      });
+      if (share.status >= 200 && share.status < 300) {
+        p.push(`B shared its layer with A's private boundary as the clip: ${short(share)}`);
+      }
+      // At read: a stored reference that got there some other way
+      // closes the clip rather than applying it.
+      await pool.query('UPDATE item SET public_geo_boundary_id = $1 WHERE id = $2', [aPrivate.id, layer]);
+      try {
+        const path = `/api/public/items/${layer}/layers/${LAYER_ID}/geojson?org=${fx.B.slug}`;
+        const readers: Array<[string, { token: string } | null]> = [
+          ['signed out', null],
+          ...(hosts ? [] : ([["A's admin", fx.A.users.admin]] as Array<[string, { token: string }]>)),
+        ];
+        for (const [label, who] of readers) {
+          const n = featureCount(await api(app.baseUrl, who, 'GET', path));
+          if (n !== 0) p.push(`${label}: another org's private boundary was applied or ignored (${n} features)`);
+        }
+      } finally {
+        await pool.query('UPDATE item SET public_geo_boundary_id = NULL WHERE id = $1', [layer]);
+      }
       return verdict(p);
     },
   },
@@ -622,11 +888,13 @@ export const TOPICS: Topic[] = [
       const ticketA = await ticketFor(state, fx.A.users.admin, mapA);
       const ticketB = await ticketFor(state, fx.B.users.admin, mapB);
       if (!ticketA || !ticketB) return verdict(['could not get tickets for own maps']);
-      if ((await joinRoom(app.baseUrl, mapA, ticketB)) !== 'closed')
+      // Routed by address, the socket is opened at the address of the map's org.
+      const at = state.hosts ? { 'x-forwarded-host': hostOf(fx.A.slug) } : {};
+      if ((await joinRoom(app.baseUrl, mapA, ticketB, at)) !== 'closed')
         p.push("B joined A's room with its own ticket");
-      if ((await joinRoom(app.baseUrl, mapA, 'not-a-ticket')) !== 'closed')
+      if ((await joinRoom(app.baseUrl, mapA, 'not-a-ticket', at)) !== 'closed')
         p.push("a made-up ticket joined A's room");
-      if ((await joinRoom(app.baseUrl, mapA, ticketA)) !== 'joined')
+      if ((await joinRoom(app.baseUrl, mapA, ticketA, at)) !== 'joined')
         p.push('control: A could not join its own room');
       return verdict(p);
     },
@@ -1056,7 +1324,9 @@ function appTemplateTopic(): Topic {
 }
 
 export function topicsFor(mode: TenancyMode): Array<[string, Topic]> {
-  return TOPICS.filter((t) => t.modes.includes(mode)).map((t) => [t.name, t]);
+  return [...TOPICS, ...STORAGE_TOPICS]
+    .filter((t) => t.modes.includes(mode))
+    .map((t) => [t.name, t]);
 }
 
 // ---------------------------------------------------------------- lists hold the org's own items
@@ -1109,7 +1379,7 @@ function ownOrgListTopics(): Topic[] {
     {
       name: "org B's lists, counts, searches and feeds never hold org A's public items",
       modes: ['multi'],
-      async run({ app, fx }) {
+      async run({ app, fx, hosts }) {
         const p: string[] = [];
         const { A, B } = fx;
         for (const path of SIGNED_IN_LISTS) {
@@ -1136,18 +1406,31 @@ function ownOrgListTopics(): Topic[] {
             [A.users.admin, 'A'],
           ] as const) {
             const r = await api(app.baseUrl, who, 'GET', orgQuery(path, B.slug));
+            // Routed by address, A's own address does not serve B's feed.
+            if (hosts && who !== null) {
+              if (r.status !== 404) p.push(`${label} ${path} for B: expected 404, got ${short(r)}`);
+              continue;
+            }
             if (r.status !== 200) p.push(`${label} ${path} for B: expected 200, got ${short(r)}`);
             const seen = holds(r, [...A.publicIds, ...Object.values(A.items)]);
             if (seen.length) p.push(`${label} ${path} for B holds A's items: ${seen.join(', ')}`);
           }
           const none = await api(app.baseUrl, null, 'GET', path);
-          if (none.status !== 404) p.push(`${path} with no org: expected 404, got ${short(none)}`);
+          // Routed by address, no ?org= means the org of the address (A here).
+          if (hosts) {
+            if (none.status !== 200 || holds(none, B.publicIds).length)
+              p.push(`${path} at A's address: expected A's feed only, got ${short(none)}`);
+          } else if (none.status !== 404)
+            p.push(`${path} with no org: expected 404, got ${short(none)}`);
         }
         const search = await api(app.baseUrl, null, 'POST', orgQuery('/api/public/stac/search', B.slug), {});
         if (search.status !== 200) p.push(`POST stac search for B: expected 200, got ${short(search)}`);
         if (holds(search, A.publicIds).length) p.push("POST stac search for B holds A's public items");
         const noOrgSearch = await api(app.baseUrl, null, 'POST', '/api/public/stac/search', {});
-        if (noOrgSearch.status !== 404)
+        if (hosts) {
+          if (noOrgSearch.status !== 200 || holds(noOrgSearch, B.publicIds).length)
+            p.push(`POST stac search at A's address: expected A's items only, got ${short(noOrgSearch)}`);
+        } else if (noOrgSearch.status !== 404)
           p.push(`POST stac search with no org: expected 404, got ${short(noOrgSearch)}`);
         // Feeds that list items do list the named org's own public items.
         const layerB = B.items['data_layer:public']!;
@@ -1255,6 +1538,73 @@ function ownOrgListTopics(): Topic[] {
       },
     },
     {
+      name: "a signed-out What's Here on a public map of org A reads org B's public layer too",
+      modes: BOTH,
+      async run(state) {
+        const multiCentral = state.mode === 'multi' && !state.hosts;
+        const p: string[] = [];
+        const { A, B } = state.fx;
+        const layerA = A.items['data_layer:public']!;
+        const layerB = B.items['data_layer:public']!;
+        const made = await createItem(state, A.users.admin, {
+          type: 'map',
+          title: "A's What's Here map over B's layer",
+          access: 'public',
+          data: { layers: [mapLayer('l1', layerA), mapLayer('l2', layerB)] },
+        });
+        if (!made.id) return verdict([`A could not save the map: ${short(made.res)}`]);
+        // One shape over the public features of both orgs.
+        const shape = { type: 'Polygon', coordinates: (square([-116.75, 34], 0.8) as { coordinates: unknown }).coordinates };
+        const reg = await api(state.app.baseUrl, null, 'POST', '/api/areas-of-interest', {
+          geometry: shape,
+          itemId: made.id,
+        });
+        const areaId = (reg.body as { id?: string } | undefined)?.id;
+        if (reg.status < 200 || reg.status >= 300 || !areaId) {
+          await api(state.app.baseUrl, A.users.admin, 'DELETE', `/api/items/${made.id}`);
+          return verdict([`signed-out area register on A's map: expected 2xx, got ${short(reg)}`]);
+        }
+        const count = async (layer: string, area: string): Promise<{ status: number; n: number; text: string }> => {
+          const r = await api(
+            state.app.baseUrl,
+            null,
+            'GET',
+            `/api/public/items/${layer}/layers/${LAYER_ID}/aggregate?agg=count&area=${area}`,
+          );
+          const groups = (r.body as { groups?: Array<{ values?: { count?: number } }> } | undefined)?.groups;
+          return { status: r.status, n: Number(groups?.[0]?.values?.count ?? -1), text: short(r) };
+        };
+        // Control: A's own layer on A's map.
+        const own = await count(layerA, areaId);
+        if (own.status !== 200 || own.n < 1) p.push(`signed-out area over A's own layer: expected a count, got ${own.text}`);
+        // The mix: the area was saved for A's map, the layer is B's.
+        const mixed = await count(layerB, areaId);
+        if (mixed.status !== 200 || mixed.n < 1) {
+          p.push(`signed-out area over B's public layer on A's map: expected a count, got ${mixed.text}`);
+        }
+        // Registering again (what the client does after a 410) gives the same row.
+        const again = await api(state.app.baseUrl, null, 'POST', '/api/areas-of-interest', {
+          geometry: shape,
+          itemId: made.id,
+        });
+        if ((again.body as { id?: string } | undefined)?.id !== areaId) {
+          p.push('registering the same shape for the same map twice gave two ids');
+        }
+        // An area saved for A is not B's to read: B's admin gets it as expired.
+        if (multiCentral) {
+          const asB = await api(
+            state.app.baseUrl,
+            B.users.admin,
+            'GET',
+            `/api/items/${layerB}/layers/${LAYER_ID}/aggregate?agg=count&area=${areaId}`,
+          );
+          if (asB.status !== 410) p.push(`B's admin reading with A's area: expected 410, got ${short(asB)}`);
+        }
+        await api(state.app.baseUrl, A.users.admin, 'DELETE', `/api/items/${made.id}`);
+        return verdict(p);
+      },
+    },
+    {
       name: "a group cannot take a member from another org, so a group share never crosses orgs",
       modes: BOTH,
       async run({ app, fx, pool }) {
@@ -1285,7 +1635,7 @@ function ownOrgListTopics(): Topic[] {
       },
     },
     {
-      name: "org B's group lists never hold org A's public group, which stays readable by its link",
+      name: "org B never sees org A's public group in hosted mode, by list or by link",
       modes: BOTH,
       async run({ app, fx, mode }) {
         const p: string[] = [];
@@ -1307,8 +1657,9 @@ function ownOrgListTopics(): Topic[] {
             p.push("single mode: B's group list no longer shows A's public group");
           if (!list.text.includes(B.groupId)) p.push("control: B's group list misses B's own group");
           const direct = await api(app.baseUrl, B.users.admin, 'GET', `/api/groups/${groupId}`);
-          if (direct.status !== 200)
-            p.push(`B reading A's public group by id: expected 200, got ${short(direct)}`);
+          const wantDirect = mode === 'multi' ? 404 : 200;
+          if (direct.status !== wantDirect)
+            p.push(`B reading A's public group by id: expected ${wantDirect}, got ${short(direct)}`);
           const priv = await api(app.baseUrl, B.users.admin, 'GET', `/api/groups/${A.groupId}`);
           if (priv.status !== 404)
             p.push(`B reading A's non-public group by id: expected 404, got ${short(priv)}`);

@@ -32,6 +32,7 @@ import {
   useState,
 } from 'react';
 import type { CSSProperties } from 'react';
+import { useT } from '@/lib/i18n/locale-context';
 import {
   ChevronDown as ChevronDownIcon,
   ChevronRight as ChevronRightIcon,
@@ -231,6 +232,7 @@ function ArrangedContainer({
   onSizesChange?: ((sizes: Record<string, number>) => void) | undefined;
   emptyHint?: React.ReactNode;
 }) {
+  const t = useT();
   const arrange = containerArrange(config);
   const gap = Math.max(0, config.gapPx ?? CONTAINER_DEFAULT_GAP_PX);
   const children = config.widgets;
@@ -340,7 +342,7 @@ function ArrangedContainer({
               <div
                 role="separator"
                 aria-orientation={isRow ? 'vertical' : 'horizontal'}
-                title="Drag to resize"
+                title={t('customRuntime.a11y.dragToResize')}
                 onPointerDown={(e) => startResize(i, e)}
                 onMouseDown={(e) => e.stopPropagation()}
                 onClick={(e) => e.stopPropagation()}
@@ -769,6 +771,7 @@ interface OverlayProps extends ContainerRenderProps {
 }
 
 function OverlayContainer({ config, renderChild }: OverlayProps) {
+  const t = useT();
   const [open, setOpen] = useState(false);
   const edge = config.edge ?? 'left';
   const sizePx =
@@ -847,7 +850,7 @@ function OverlayContainer({ config, renderChild }: OverlayProps) {
           <button
             type="button"
             onClick={() => setOpen(false)}
-            aria-label="Close drawer"
+            aria-label={t('customRuntime.a11y.closeDrawer')}
             className="rounded p-1 text-[hsl(var(--app-muted))] hover:bg-[hsl(var(--app-surface-2))] hover:text-[hsl(var(--app-ink-0))]"
           >
             <XIcon className="h-3.5 w-3.5" />
@@ -893,6 +896,7 @@ function OverlayContainer({ config, renderChild }: OverlayProps) {
  *     the most recent popover first, then the menu.
  */
 function MenuContainer({ config, renderChild }: ContainerRenderProps) {
+  const t = useT();
   const [open, setOpen] = useState(false);
   const triggerLabel = config.triggerLabel ?? 'Menu';
   const Icon =
@@ -993,8 +997,7 @@ function MenuContainer({ config, renderChild }: ContainerRenderProps) {
           ))}
           {config.widgets.length === 0 ? (
             <div className="px-2 py-1 text-2xs italic text-[hsl(var(--app-muted))]">
-              Empty menu -- drop tools into this stack in the
-              designer.
+              {t('customRuntime.chrome.emptyMenu')}
             </div>
           ) : null}
         </div>

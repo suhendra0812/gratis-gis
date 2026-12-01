@@ -8,6 +8,7 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import io.ktor.client.engine.HttpClientEngine
 import org.gratisgis.field.core.database.AccountScope
 import org.gratisgis.field.core.database.FieldDatabase
 import org.gratisgis.field.core.engine.FieldEngine
@@ -17,6 +18,9 @@ import org.gratisgis.field.core.network.PortalClient
 import org.gratisgis.field.core.network.PortalInfo
 import org.gratisgis.field.feature.auth.AuthSession
 import org.gratisgis.field.feature.auth.KeystoreTokenStore
+import org.gratisgis.field.feature.auth.TokenStore
+import org.gratisgis.field.feature.map.Connectivity
+import org.gratisgis.field.feature.map.MapRepository
 
 /**
  * Process-wide singletons. The engine is loaded once at process start
@@ -42,6 +46,14 @@ class FieldApplication : Application() {
 
   lateinit var db: FieldDatabase
     private set
+
+  /** Whether the device has a network. Tests override it (the radio cannot be switched off from a test). */
+  val connectivity: Connectivity by lazy { Connectivity(this) }
+
+  /** What the Map tab draws: Room plus the web map's order and basemap. */
+  val mapRepository: MapRepository by lazy {
+    MapRepository(db, File(filesDir, "map-cache"), { accountScope() }, { portal })
+  }
 
   /** Where prepared basemap packages live: app-private, no permission. */
   val packageDir: File get() = File(filesDir, "offline-packages")
@@ -71,9 +83,43 @@ class FieldApplication : Application() {
     return AccountScope(userId, AccountScope.portalKey(client.apiBaseUrl))
   }
 
+  /**
+   * Set only by instrumented tests (see [useTestPortal]). Null means the
+   * real network. A factory, because every client closes its engine
+   * with itself and the fixture must outlive each one.
+   */
+  @Volatile
+  private var testEngine: (() -> HttpClientEngine)? = null
+
   fun connect(info: PortalInfo): PortalClient {
     portal?.close()
-    return PortalClient(info.api.baseUrl, auth).also { portal = it }
+    val client = testEngine?.let { PortalClient(info.api.baseUrl, auth, it()) }
+      ?: PortalClient(info.api.baseUrl, auth)
+    return client.also { portal = it }
+  }
+
+  /** `GET /api/portal-info` through whichever engine the process uses. */
+  suspend fun discover(portalUrl: String): PortalInfo =
+    testEngine?.let { PortalClient.discover(portalUrl, it()) } ?: PortalClient.discover(portalUrl)
+
+  /**
+   * Test seam for the emulator tests in androidTest: point the app at a
+   * recorded portal instead of the network, with a given session, and
+   * start from the cached portal the way a returning user would. Must
+   * be called before MainActivity launches. Not used by the app itself.
+   */
+  internal fun useTestPortal(
+    portalUrl: String,
+    portalInfoJson: String?,
+    tokenStore: TokenStore,
+    engineFactory: () -> HttpClientEngine,
+  ) {
+    testEngine = engineFactory
+    portal?.close()
+    portal = null
+    auth = AuthSession(tokenStore, engine = engineFactory())
+    settings.portalUrl = portalUrl
+    settings.portalInfoJson = portalInfoJson
   }
 }
 

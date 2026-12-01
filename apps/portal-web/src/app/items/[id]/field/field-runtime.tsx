@@ -122,6 +122,7 @@ import {
   DialogContent,
   DialogDescription,
   DialogFooter,
+  DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
 import { isOnlineNow, useIsOnline } from '@/lib/use-is-online';
@@ -136,6 +137,7 @@ import type {
 import {
   listRejected,
   newGlobalId,
+  replayErrorReason,
   syncQueue,
   uploadPendingBlobsForFeature,
   type SyncResult,
@@ -244,6 +246,11 @@ export interface EditableLayer {
    * inviting field collectors to author records into it.
    */
   addable?: boolean;
+  /** False when the layer's schema turns attachments off, which makes
+   *  the server refuse every attachment write. Absent means enabled,
+   *  matching the server's own check, so the field app does not offer
+   *  a camera whose photos could never upload. */
+  attachmentsEnabled?: boolean;
   /** Optional explicit form binding from the data_collection's
    *  formBindings map. When absent, an auto-form is generated. */
   boundFormItemId?: string;
@@ -1036,6 +1043,7 @@ export function FieldRuntime({
   // that warning has to count them.
   const [parkedForOthers, setParkedForOthers] = useState(0);
   const [rejectedOpen, setRejectedOpen] = useState(false);
+  const [syncProblemOpen, setSyncProblemOpen] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [lastSyncResult, setLastSyncResult] = useState<SyncResult | null>(null);
   useEffect(() => {
@@ -2735,6 +2743,27 @@ export function FieldRuntime({
             }}
           />
         ) : null}
+        {/* Why the last sync left something behind, when it was not a
+            queue row. Photos with no row behind them (and a failed
+            queue read) report with an empty recordId, so there is no
+            row to open. A compact chip keeps the header from crowding
+            the title and the Sync button; tapping it opens the full
+            reasons, since a tooltip does not exist on a phone. The
+            next sync run replaces the result and clears the chip. */}
+        {lastSyncResult?.errors.some((e) => e.recordId === '') ? (
+          <button
+            type="button"
+            onClick={() => setSyncProblemOpen(true)}
+            className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-danger/40 bg-danger/15 px-3 text-sm font-semibold text-danger hover:bg-danger/20"
+            title={t('fieldQueue.syncProblemChipTitle')}
+            aria-label={t('fieldQueue.syncProblemChipTitle')}
+          >
+            <AlertTriangle className="h-4 w-4" />
+            <span className="max-w-[9rem] truncate">
+              {t('fieldQueue.syncProblemChip')}
+            </span>
+          </button>
+        ) : null}
         {rejectedRecords.length > 0 ? (
           <button
             type="button"
@@ -2784,6 +2813,45 @@ export function FieldRuntime({
           onToggleSnapping={toggleSnapping}
         />
       </header>
+
+      <Dialog open={syncProblemOpen} onOpenChange={setSyncProblemOpen}>
+        <DialogContent size="md">
+          <DialogHeader>
+            <DialogTitle>{t('fieldQueue.syncProblemTitle')}</DialogTitle>
+            <DialogDescription>
+              {t('fieldQueue.syncProblemIntro')}
+            </DialogDescription>
+          </DialogHeader>
+          <ul className="max-h-[50vh] space-y-2 overflow-y-auto">
+            {(lastSyncResult?.errors ?? [])
+              .filter((e) => e.recordId === '')
+              .map((e, i) => (
+                <li
+                  key={i}
+                  className="rounded-md border border-danger/30 bg-danger/5 p-3"
+                >
+                  {e.layerLabel ? (
+                    <p className="text-sm font-medium text-ink-0">
+                      {e.layerLabel}
+                    </p>
+                  ) : null}
+                  <p className="mt-1 break-words text-sm text-danger">
+                    {formatOfflineMessage(t, e.reason)}
+                  </p>
+                </li>
+              ))}
+          </ul>
+          <DialogFooter>
+            <button
+              type="button"
+              onClick={() => setSyncProblemOpen(false)}
+              className="rounded-md bg-accent px-3 py-1.5 text-sm font-medium text-accent-foreground hover:bg-accent/90"
+            >
+              {t('fieldQueue.close')}
+            </button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <RejectedEditsDialog
         open={rejectedOpen}
@@ -3380,6 +3448,27 @@ export function FieldRuntime({
           onLayerWritten={refreshAfterWrite}
           onCoveredHeightChange={setSheetCoveredPx}
           onLocalWriteApplied={() => setOfflineWriteCounter((n) => n + 1)}
+          onBlobUploadFailed={(layerKey, reason) =>
+            // Same shape the drain reports, so the header shows it the
+            // same way. Replaces the previous result; the next sync
+            // run replaces this in turn.
+            setLastSyncResult({
+              processed: 0,
+              synced: 0,
+              failed: 1,
+              rejected: 0,
+              remaining: 0,
+              errors: [
+                {
+                  recordId: '',
+                  op: 'update',
+                  layerLabel: layerKey,
+                  reason,
+                  terminal: false,
+                },
+              ],
+            })
+          }
           mapTopPx={mapTopPx}
           onUpdatePoint={capturePoint}
           vertexControl={
@@ -4685,6 +4774,7 @@ function FormModal({
   mapTopPx,
   vertexControl,
   onCoveredHeightChange,
+  onBlobUploadFailed,
 }: {
   dataCollectionId: string;
   modal: FieldFormTarget;
@@ -4730,6 +4820,10 @@ function FormModal({
    *  pads the camera out from under it: the feature being edited, and
    *  the point being placed, stay in the part of the map still showing. */
   onCoveredHeightChange: (px: number) => void;
+  /** Fires when the photos captured with a just-saved feature could
+   *  not be uploaded. The record itself saved, so the submit still
+   *  succeeds; the runtime shows the reason in the header. */
+  onBlobUploadFailed: (layerKey: string, reason: OfflineMessage) => void;
 }) {
   const t = useT();
   const confirm = useConfirm();
@@ -4938,6 +5032,7 @@ function FormModal({
     isOnline,
     gpsPosition,
     onLocalWriteApplied,
+    onBlobUploadFailed,
     onSubmittingChange: setSubmitting,
   };
 
@@ -5125,6 +5220,7 @@ function FeatureForm({
   onSaved,
   onNoChanges,
   onLocalWriteApplied,
+  onBlobUploadFailed,
   onSubmittingChange,
   onUpdatePoint,
   vertexControl,
@@ -5146,6 +5242,9 @@ function FeatureForm({
   /** Edit mode, nothing changed: nothing to send. */
   onNoChanges: () => void;
   onLocalWriteApplied: () => void;
+  /** The photos captured with a just-saved feature could not be
+   *  uploaded; the runtime shows the reason in the header. */
+  onBlobUploadFailed?: ((layerKey: string, reason: OfflineMessage) => void) | undefined;
   /** Reports a save starting and ending, for the header Submit. */
   onSubmittingChange: (busy: boolean) => void;
   /** Point layers, the feature's own form: the Manual / GPS choice.
@@ -5549,6 +5648,7 @@ function FeatureForm({
       // The record is on the server, so any photo captured while this
       // form was open can go now. Not fatal: the record saved, and the
       // file stays queued for the sweep at the end of the next drain.
+      // The reason is handed up so the header can show it.
       try {
         await uploadPendingBlobsForFeature(
           {
@@ -5559,8 +5659,9 @@ function FeatureForm({
           },
           currentUserId,
         );
-      } catch {
+      } catch (err) {
         onLocalWriteApplied();
+        onBlobUploadFailed?.(modal.layer.layerKey, replayErrorReason(err));
       }
       onSaved('server');
     } catch (err) {
@@ -5708,6 +5809,7 @@ function FeatureForm({
             currentUserId={currentUserId}
             featureExistsOnServer={existsOnServer}
             isOnline={isOnline}
+            attachmentsEnabled={modal.layer.attachmentsEnabled !== false}
           />
         </div>
         {children}
@@ -6302,6 +6404,9 @@ function FieldFeaturePopupSheet({
                     featureExistsOnServer
                     isOnline={isOnline}
                     canCapture={false}
+                    attachmentsEnabled={
+                      parentEditable.attachmentsEnabled !== false
+                    }
                   />
                 </div>
               ) : null}
@@ -7428,7 +7533,7 @@ function FieldAddressSearch({
     const ctrl = new AbortController();
     setLoading(true);
     const handle = setTimeout(() => {
-      fetch(`/api/geocode?q=${encodeURIComponent(q)}`, {
+      fetch(`/api/geocode?q=${encodeURIComponent(q)}&autocomplete=1`, {
         signal: ctrl.signal,
         headers: { Accept: 'application/json' },
       })

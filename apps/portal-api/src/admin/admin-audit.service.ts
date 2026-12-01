@@ -31,10 +31,14 @@ export const AUDIT_ACTIONS = [
   'backup.restore',
   'backup.cancel',
   'backup.delete',
+  'backup.offsite',
+  'backup.test',
   'admin.security',
   'admin.branding',
   'admin.diagnostics',
   'admin.smtp',
+  'admin.geocoder',
+  'admin.routing',
   'notifications.defaults',
   'notifications.template',
   'housekeeping.config',
@@ -43,6 +47,13 @@ export const AUDIT_ACTIONS = [
   'job.cancel',
   'job.retry',
   'maintenance.set',
+  'operator.org.create',
+  'operator.org.update',
+  'operator.org.owner_invite',
+  'operator.org.entitlement',
+  'feature_audit.flag',
+  'export.ago.consent',
+  'export.ago.run',
 ] as const;
 
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];

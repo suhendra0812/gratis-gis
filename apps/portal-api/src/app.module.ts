@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { Module } from '@nestjs/common';
+import { Module, type MiddlewareConsumer, type NestModule } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
+import { OrgStateGuard } from './org-state/org-state.guard.js';
+import { OrgStateModule } from './org-state/org-state.module.js';
 import { ThrottlerModule } from '@nestjs/throttler';
 
 import { HealthController } from './health.controller.js';
@@ -19,6 +21,7 @@ import { PrintRenderModule } from './print/print-render.module.js';
 import { StorageModule } from './storage/storage.module.js';
 import { IngestModule } from './ingest/ingest.module.js';
 import { ImportJobsModule } from './import-jobs/import-jobs.module.js';
+import { ExportAgoModule } from './export-ago/export-ago.module.js';
 import { ImportAgoModule } from './import-ago/import-ago.module.js';
 import { MapIconsModule } from './map-icons/map-icons.module.js';
 import { FeaturesModule } from './features/features.module.js';
@@ -29,6 +32,8 @@ import { DataLayerFeaturesModule } from './data-layer/features.module.js';
 import { ExpressionsModule } from './expressions/expressions.module.js';
 import { ReportsModule } from './reports/reports.module.js';
 import { WhatsHereModule } from './whats-here/whats-here.module.js';
+import { GeocoderModule } from './geocoder/geocoder.module.js';
+import { RoutingModule } from './routing/routing.module.js';
 import { OgcModule } from './ogc/ogc.module.js';
 import { PublicModule } from './public/public.module.js';
 import { BackupModule } from './backup/backup.module.js';
@@ -40,6 +45,9 @@ import { TileLayerModule } from './tile-layer/tile-layer.module.js';
 import { PointCloudModule } from './point-cloud/point-cloud.module.js';
 import { AnalysisModule } from './analysis/analysis.module.js';
 import { OfflinePackageModule } from './offline-package/offline-package.module.js';
+import { OrgArchiveModule } from './org-archive/org-archive.module.js';
+import { OrgExportModule } from './org-export/org-export.module.js';
+import { FeedRefreshModule } from './feed-refresh/feed-refresh.module.js';
 import { FormsModule } from './forms/forms.module.js';
 import { FieldQueueModule } from './field-queue/field-queue.module.js';
 import { EngineModule } from './engine/engine.module.js';
@@ -51,7 +59,10 @@ import { ScriptsModule } from './scripts/scripts.module.js';
 import { ScriptScheduleModule } from './scripts/script-schedule.module.js';
 import { LeaderElectionModule } from './cron/leader-election.module.js';
 import { MetricsModule } from './metrics/metrics.module.js';
+import { OperatorModule } from './operator/operator.module.js';
 import { JwtAuthGuard } from './auth/jwt-auth.guard.js';
+import { OrgFinderModule } from './org-finder/org-finder.module.js';
+import { HostContextMiddleware, HostOrgResolver } from './common/host-context.middleware.js';
 import { TenantContextInterceptor } from './common/tenant-context.interceptor.js';
 import { PrivateCacheInterceptor } from './common/private-cache.interceptor.js';
 import { AddressThrottlerGuard, OrgThrottlerGuard } from './common/tenant-throttler.guard.js';
@@ -87,6 +98,7 @@ import { AddressThrottlerGuard, OrgThrottlerGuard } from './common/tenant-thrott
     IngestModule,
     ImportJobsModule,
     ImportAgoModule,
+    ExportAgoModule,
     MapIconsModule,
     FeaturesModule,
     MaintenanceModule,
@@ -96,6 +108,8 @@ import { AddressThrottlerGuard, OrgThrottlerGuard } from './common/tenant-thrott
     ExpressionsModule,
     ReportsModule,
     WhatsHereModule,
+    GeocoderModule,
+    RoutingModule,
     PublicModule,
     OgcModule,
     BackupModule,
@@ -107,6 +121,9 @@ import { AddressThrottlerGuard, OrgThrottlerGuard } from './common/tenant-thrott
     PointCloudModule,
     AnalysisModule,
     OfflinePackageModule,
+    OrgExportModule,
+    FeedRefreshModule,
+    OrgArchiveModule,
     FormsModule,
     FieldQueueModule,
     EngineModule,
@@ -121,9 +138,15 @@ import { AddressThrottlerGuard, OrgThrottlerGuard } from './common/tenant-thrott
     PrintRenderModule,
     // Prometheus /metrics, off unless METRICS_TOKEN is set (main.ts).
     MetricsModule,
+    OrgStateModule,
+    // The operator interface. Its routes answer only when GRATIS_TENANCY=multi.
+    OperatorModule,
+    // "Find my organization" on the shared address (multi mode only).
+    OrgFinderModule,
   ],
   controllers: [HealthController, PortalInfoController],
   providers: [
+    HostOrgResolver,
     // Global per-IP rate limit, runs before the auth guard so an
     // anonymous flood gets bounced without paying the cost of token
     // validation.  APP_GUARDs run in declaration order, so list the
@@ -136,6 +159,9 @@ import { AddressThrottlerGuard, OrgThrottlerGuard } from './common/tenant-thrott
     // Per person and per organization limits, after sign-in. Only on
     // an install that serves many organizations; skipped otherwise.
     { provide: APP_GUARD, useClass: OrgThrottlerGuard },
+    // The org's lifecycle state (common/org-state): read-only, suspended,
+    // public pages. Only on an install that serves many organizations.
+    { provide: APP_GUARD, useClass: OrgStateGuard },
     // Which org each request is for (common/tenant-context.ts).
     // Interceptors run after the guards, so req.user is set by then.
     { provide: APP_INTERCEPTOR, useClass: TenantContextInterceptor },
@@ -143,4 +169,10 @@ import { AddressThrottlerGuard, OrgThrottlerGuard } from './common/tenant-thrott
     { provide: APP_INTERCEPTOR, useClass: PrivateCacheInterceptor },
   ],
 })
-export class AppModule {}
+export class AppModule implements NestModule {
+  configure(consumer: MiddlewareConsumer): void {
+    // Names the org from the request's address on an install that
+    // routes by address. Does nothing otherwise.
+    consumer.apply(HostContextMiddleware).forRoutes('*path');
+  }
+}

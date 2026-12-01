@@ -23,7 +23,9 @@ import {
   IsEmail,
   IsEnum,
   IsOptional,
+  IsArray,
   IsString,
+  ArrayMaxSize,
   MaxLength,
   MinLength,
 } from 'class-validator';
@@ -43,6 +45,12 @@ import { ownOrgListScope, scopedWhere } from '../common/list-scope.js';
 import { isMultiTenant } from '../common/tenancy.js';
 import { AdminAuditService } from './admin-audit.service.js';
 import { isAdminTierLocked } from './admin-tier-lock.js';
+import {
+  IMPORTED_INVITE_MAX,
+  ImportedInviteService,
+  type ImportedInviteResult,
+  type ImportedPerson,
+} from './imported-invite.service.js';
 
 /** Keycloak user enriched with portal-specific fields we track ourselves. */
 export type AdminUserRep = KeycloakUserRep & {
@@ -88,6 +96,14 @@ class InviteUserDto {
   @IsOptional() @IsBoolean() sendSetupEmail?: boolean;
 }
 
+class InviteImportedDto {
+  /** Portal ids of the people to invite. Omit to invite everyone who is waiting. */
+  @IsOptional() @IsArray() @ArrayMaxSize(IMPORTED_INVITE_MAX) @IsString({ each: true })
+  ids?: string[];
+  /** Defaults to true. Turn off for an org that signs in through SSO only. */
+  @IsOptional() @IsBoolean() sendSetupEmail?: boolean;
+}
+
 class UpdateUserDto {
   @IsOptional() @IsString() @MaxLength(60) firstName?: string;
   @IsOptional() @IsString() @MaxLength(60) lastName?: string;
@@ -130,6 +146,7 @@ export class AdminUsersController {
     private readonly prisma: PrismaService,
     private readonly authSync: AuthSyncService,
     @Optional() private readonly audit?: AdminAuditService,
+    @Optional() private readonly imported?: ImportedInviteService,
   ) {}
 
   private note(
@@ -241,6 +258,58 @@ export class AdminUsersController {
       });
   }
 
+  /**
+   * People an import created who cannot sign in yet: disabled, with
+   * or without a Keycloak account (`hasAccount`). Only the caller's org.
+   */
+  @Get('imported')
+  async listImported(@CurrentUser() me: AuthUser): Promise<ImportedPerson[]> {
+    return this.importedService().list(me.orgId);
+  }
+
+  /** Invite everyone who is waiting, or the people named in `ids`. */
+  @Post('imported/invite')
+  @HttpCode(200)
+  async inviteImported(
+    @CurrentUser() me: AuthUser,
+    @Body() dto: InviteImportedDto,
+  ): Promise<{ results: ImportedInviteResult[] }> {
+    const results = await this.importedService().invite(
+      { id: me.orgId, slug: me.orgSlug },
+      {
+        ...(dto.ids ? { ids: dto.ids } : {}),
+        ...(dto.sendSetupEmail !== undefined ? { sendSetupEmail: dto.sendSetupEmail } : {}),
+        actorUserId: me.id,
+      },
+    );
+    return { results };
+  }
+
+  /** Invite one person. A person of another org answers 404. */
+  @Post('imported/:id/invite')
+  @HttpCode(200)
+  async inviteOneImported(
+    @CurrentUser() me: AuthUser,
+    @Param('id') id: string,
+    @Body() dto: InviteImportedDto,
+  ): Promise<ImportedInviteResult> {
+    const [result] = await this.importedService().invite(
+      { id: me.orgId, slug: me.orgSlug },
+      {
+        ids: [id],
+        ...(dto.sendSetupEmail !== undefined ? { sendSetupEmail: dto.sendSetupEmail } : {}),
+        actorUserId: me.id,
+      },
+    );
+    if (!result) throw new NotFoundException('User not found');
+    return result;
+  }
+
+  private importedService(): ImportedInviteService {
+    if (!this.imported) throw new NotFoundException('Not available');
+    return this.imported;
+  }
+
   @Get(':id')
   async get(
     @CurrentUser() me: AuthUser,
@@ -253,7 +322,7 @@ export class AdminUsersController {
       throw err;
     });
     const local = kcUser.username
-      ? await this.prisma.user.findUnique({
+      ? await this.prisma.user.findFirst({
           where: { username: kcUser.username },
           select: { orgId: true },
         })
@@ -417,7 +486,7 @@ export class AdminUsersController {
     if (dto.autoDisableAt !== undefined) {
       const kcUser = await this.kc.getUser(id);
       if (!kcUser?.username) throw new NotFoundException('User not found');
-      const localUser = await this.prisma.user.findUnique({
+      const localUser = await this.prisma.user.findFirst({
         where: { username: kcUser.username },
         select: { id: true, orgRole: true, orgId: true },
       });
@@ -541,7 +610,7 @@ export class AdminUsersController {
     // empty even though the DB has the new value.
     const username = kcUserAfter.username ?? '';
     const local = username
-      ? await this.prisma.user.findUnique({
+      ? await this.prisma.user.findFirst({
           where: { username },
           select: {
             lastSeenAt: true,
@@ -602,7 +671,7 @@ export class AdminUsersController {
       // local row of this org that is not protected and not the caller.
       if (!(err instanceof NotFoundException)) throw err;
       const ghost = await this.prisma.user
-        .findUnique({ where: { id }, select: { id: true, orgId: true, isProtected: true } })
+        .findFirst({ where: { id }, select: { id: true, orgId: true, isProtected: true } })
         .catch(() => null);
       if (!ghost || ghost.orgId !== me.orgId || ghost.isProtected || ghost.id === me.id) {
         throw err;
@@ -626,8 +695,8 @@ export class AdminUsersController {
     // Keycloak sub), then by username (seeded users have different
     // ids, see docs/data-model.md).
     const local =
-      (await this.prisma.user.findUnique({ where: { id } }).catch(() => null)) ??
-      (username ? await this.prisma.user.findUnique({ where: { username } }) : null);
+      (await this.prisma.user.findFirst({ where: { id } }).catch(() => null)) ??
+      (username ? await this.prisma.user.findFirst({ where: { username } }) : null);
 
     if (local) {
       // Items and groups point at their owner with ON DELETE RESTRICT,
@@ -756,7 +825,7 @@ export class AdminUsersController {
     // stable join key.
     const kcUser = await this.kc.getUser(id).catch(() => null);
     if (!kcUser?.username) throw new NotFoundException('User not found');
-    const target = await this.prisma.user.findUnique({
+    const target = await this.prisma.user.findFirst({
       where: { username: kcUser.username },
       select: {
         id: true,
@@ -1043,7 +1112,7 @@ export class AdminUsersController {
     if (!kcUser?.username) {
       throw new NotFoundException('User not found');
     }
-    const localUser = await this.prisma.user.findUnique({
+    const localUser = await this.prisma.user.findFirst({
       where: { username: kcUser.username },
       select: {
         id: true,

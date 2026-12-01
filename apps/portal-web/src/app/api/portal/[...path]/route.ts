@@ -24,7 +24,10 @@ import {
   printReadBearer,
   securityResponseHeaders,
 } from '@/lib/bff-guards';
+import { isPrivateStorageProxyPath } from '@/lib/storage-key';
 import { PAGE_CSP } from '@/lib/content-security-policy.mjs';
+import { forwardAddressHeaders } from '@/lib/tenant-host';
+import { anonymousRoutingGet, anonymousRoutingPost } from '@/lib/anonymous-routing-paths';
 
 const API_BASE = process.env.PORTAL_API_URL ?? 'http://localhost:4000';
 
@@ -77,6 +80,7 @@ function warnStaleSession(method: string, suffix: string): void {
  *   - items/:id/proxy/...                -> public/items/:id/proxy/...
  *   - items/:id/thumbnail.svg            -> items/:id/thumbnail.svg (passthrough)
  *   - storage/private/:kind/:key         -> storage/private/:kind/:key (passthrough)
+ *   - storage/private/:kind/o/:org/:key  -> same (passthrough)
  *
  * Anything else (item lists, dependents lookups, write verbs)
  * stays auth-gated. Lists are deliberately not in the allowlist
@@ -85,6 +89,9 @@ function warnStaleSession(method: string, suffix: string): void {
  * the rest of the items list contract.
  */
 function publicRewriteForAnonymousGet(suffix: string): string | null {
+  // Travel time (#857): whether the What's Here mode is offered.
+  const routing = anonymousRoutingGet(suffix);
+  if (routing) return routing;
   if (/^items\/[^/]+$/.test(suffix)) {
     return `public/${suffix}`;
   }
@@ -184,11 +191,9 @@ function publicRewriteForAnonymousGet(suffix: string): string | null {
   // not the BFF). Passthrough: the portal-api route is the same
   // for anon and authed; no /public/storage/ controller exists
   // because we don't need one.
-  if (
-    /^storage\/private\/(item-file|item-tile-layer|item-point-cloud|feature-attachment)\/[A-Za-z0-9._-]+$/.test(
-      suffix,
-    )
-  ) {
+  // Both key layouts, read with the shared key parser mirror:
+  // `<kind>/<key>` and `<kind>/o/<orgId>/<key>`.
+  if (isPrivateStorageProxyPath(suffix)) {
     return suffix;
   }
   // #179 point-cloud range proxy. A public map with a point cloud
@@ -248,6 +253,13 @@ function isAnonymousPostAllowed(suffix: string): boolean {
   // @Public(), throttled to 10/min, and reads public layers only for
   // an anonymous caller (whats-here-report.service.ts). Exact path.
   if (suffix === 'whats-here/report') return true;
+  // The panel's combined aggregate (one request for every layer of an
+  // area). portal-api's handler is @Public(), throttled to 20/min, and
+  // reads public layers only, clipped to the public tier, for an
+  // anonymous caller. Exact path.
+  if (suffix === 'whats-here/aggregate') return true;
+  // Travel time areas for What's Here (#857): lib/anonymous-routing-paths.ts.
+  if (anonymousRoutingPost(suffix)) return true;
   // Tool-run for publicly-shared Custom Web Apps embedding an OSM
   // tool. portal-api's POST /api/tools/:id/run is @Public() and
   // refuses any tool item whose access != 'public' (and any output
@@ -467,6 +479,8 @@ async function forwardInner(
   // token and puts the same value on the error JSON and in its log.
   const requestId = mintRequestId();
   headers['x-request-id'] = requestId;
+  // Routed by address, tell portal-api which address this came in on.
+  Object.assign(headers, forwardAddressHeaders(req.headers));
   // Field deployment runtime sends `x-data-collection-id` on every
   // write so the API can fire the data_collection_feature_created
   // notification (#229). Same allowlist pattern as x-editor-id.

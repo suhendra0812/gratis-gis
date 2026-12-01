@@ -83,7 +83,7 @@ import type {
 import { ThumbnailDesigner } from '@/components/thumbnail-designer';
 import { parseApiError } from '@/lib/api-error';
 import { formatBytes } from '@/lib/format-bytes';
-import { presignUpload } from '@/lib/presign-upload';
+import { presignErrorText, presignUpload } from '@/lib/presign-upload';
 import type { ThumbnailDesign } from '@gratis-gis/shared-types';
 import {
   describeArcgisService,
@@ -628,6 +628,10 @@ export function NewItemWizard({
   // instead of an empty placeholder. The shape mirrors BasemapData;
   // only fields matching the active kind are meaningful.
   const [basemapDraft, setBasemapDraft] = useState<BasemapData>(DEFAULT_BASEMAP);
+  // Provider key typed for a keyed basemap (#854). Held here only until
+  // the item exists, then sent to its credential store and cleared; it
+  // is never part of the basemap's data.
+  const [basemapKey, setBasemapKey] = useState('');
 
   // #304 slice 3: unified Connected Service probe state. Replaces
   // the legacy per-protocol probe state for new items going
@@ -1522,6 +1526,30 @@ export function NewItemWizard({
       // used to retry. We don't roll back the item on auth-save
       // failure -- that would lose the user's other typed metadata
       // and require restarting the wizard.
+      if (type === 'basemap' && basemapDraft.keyed && basemapKey.trim()) {
+        const keyToSend = basemapKey.trim();
+        setBasemapKey('');
+        try {
+          const keyRes = await fetch(`/api/portal/items/${saved.id}/credential`, {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              kind: 'api_key',
+              param: basemapDraft.keyed.param,
+              key: keyToSend,
+            }),
+          });
+          if (!keyRes.ok) {
+            setError(
+              `Basemap created, but the provider key did not save (${keyRes.status}). Open the basemap and add the key there.`,
+            );
+          }
+        } catch {
+          setError(
+            'Basemap created, but the provider key did not save (network error). Open the basemap and add the key there.',
+          );
+        }
+      }
       if (pendingCredential) {
         // Snapshot what we're about to send and immediately clear
         // the in-component plaintext copies (#79). Once it's en
@@ -2213,6 +2241,7 @@ export function NewItemWizard({
           value={basemapDraft}
           onChange={setBasemapDraft}
           canProbe={canProbeBasemaps}
+          keyPanel={{ typedKey: basemapKey, onTypedKeyChange: setBasemapKey }}
         />
       ) : null}
 
@@ -2331,6 +2360,7 @@ function FileItemUploader({
   value: FileData | null;
   onChange: (next: FileData | null) => void;
 }) {
+  const t = useT();
   const inputRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -2371,7 +2401,7 @@ function FileItemUploader({
         uploadedAt: new Date().toISOString() as ISODateString,
       });
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Upload failed');
+      setError(presignErrorText(err, t, 'Upload failed'));
     } finally {
       setBusy(false);
     }

@@ -41,7 +41,8 @@ import {
   type ThumbnailDesign,
 } from '@gratis-gis/shared-types';
 
-import { Logger } from '@nestjs/common';
+import { Logger, Optional } from '@nestjs/common';
+import { BasemapKeyResolver } from './basemap-key.js';
 
 import { CurrentUser } from '../auth/current-user.decorator.js';
 import { PrintReadable } from '../auth/print-readable.decorator.js';
@@ -90,6 +91,7 @@ import {
 } from '../public/public-geo-limit.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { LastUsageStamp } from './last-usage-stamp.js';
+import { AllowWhenReadOnly } from '../org-state/allow-when.decorator.js';
 
 class CreateItemDto {
   @IsEnum(ITEM_TYPES) type!: ItemType;
@@ -123,6 +125,12 @@ class CopyItemDto {
   @IsOptional() @IsBoolean() includeMarkup?: boolean;
   // The builder's live state, so unsaved changes go into the copy.
   // Omitted, the copy is the source as the caller reads it.
+  @IsOptional() @IsObject() data?: Prisma.InputJsonValue;
+}
+
+class SaveAsTemplateDto {
+  @IsString() @MinLength(1) @MaxLength(200) title!: string;
+  // The builder's live state, so unsaved changes go into the template.
   @IsOptional() @IsObject() data?: Prisma.InputJsonValue;
 }
 
@@ -300,6 +308,7 @@ export class ItemsController {
     private readonly webMapJsonImport: WebMapJsonImportService,
     private readonly sharing: SharingService,
     private readonly prisma: PrismaService,
+    @Optional() private readonly basemapKeys?: BasemapKeyResolver,
   ) {
     this.lastUsage = new LastUsageStamp(
       this.prisma,
@@ -428,7 +437,16 @@ export class ItemsController {
     // as one); the total rides in a response header so pagers can
     // size themselves without an envelope change.
     res.setHeader('X-Total-Count', String(total));
-    return rows;
+    return this.withBasemapKeys(user, rows);
+  }
+
+  /** Fill provider keys into keyed basemaps this reader may use (#854). */
+  private async withBasemapKeys<T>(user: AuthUser, rows: T[]): Promise<T[]> {
+    if (!this.basemapKeys) return rows;
+    return this.basemapKeys.resolveRows(
+      rows as unknown as Parameters<BasemapKeyResolver['resolveRows']>[0],
+      user.orgId,
+    ) as unknown as Promise<T[]>;
   }
 
   // NOTE: /items/trash must be declared before /items/:id so Nest's
@@ -574,7 +592,8 @@ export class ItemsController {
 
   @Get(':id')
   async get(@CurrentUser() user: AuthUser, @Param('id', ITEM_ID) id: string) {
-    const item = await this.items.getForReader(user, id);
+    const stored = await this.items.getForReader(user, id);
+    const [item = stored] = await this.withBasemapKeys(user, [stored]);
     // Stamp lastUsageAt on direct item-detail GET (#99). Covers
     // map opens, pick_list browses, dashboard views -- anything
     // that doesn't go through the proxy. Throttled per-process so
@@ -594,7 +613,7 @@ export class ItemsController {
       item.ownerId === user.id ||
       (user.orgRole === 'admin' && item.orgId === user.orgId);
     if (item.access === 'public' && boundaryId && canFix) {
-      const clip = await publicTierGeoLimit(this.prisma, boundaryId);
+      const clip = await publicTierGeoLimit(this.prisma, boundaryId, item.orgId);
       if (clip === CLOSED_GEO_LIMIT) {
         return { ...item, publicBoundaryWarning: PUBLIC_BOUNDARY_WARNING };
       }
@@ -974,6 +993,7 @@ export class ItemsController {
    * regular item-geojson path.
    */
   @Post('derived-layer:preview')
+  @AllowWhenReadOnly()
   async previewDerivedLayer(
     @CurrentUser() user: AuthUser,
     @Body() dto: DerivedLayerPreviewDto,
@@ -1029,6 +1049,23 @@ export class ItemsController {
     });
   }
 
+  /**
+   * "Save as template" for an app (#839). See
+   * ItemsService.saveAppAsTemplate. Read access on the app is enough;
+   * creating the template needs the usual can_publish_items.
+   */
+  @Post(':id/save-as-template')
+  saveAsTemplate(
+    @CurrentUser() user: AuthUser,
+    @Param('id', ITEM_ID) id: string,
+    @Body() dto: SaveAsTemplateDto,
+  ) {
+    return this.items.saveAppAsTemplate(user, id, {
+      title: dto.title,
+      ...(dto.data !== undefined ? { data: dto.data } : {}),
+    });
+  }
+
   @Patch(':id')
   update(
     @CurrentUser() user: AuthUser,
@@ -1039,6 +1076,7 @@ export class ItemsController {
   }
 
   @Delete(':id')
+  @AllowWhenReadOnly()
   remove(
     @CurrentUser() user: AuthUser,
     @Param('id', ITEM_ID) id: string,
@@ -1084,6 +1122,7 @@ export class ItemsController {
    * retrying a DELETE can't accidentally skip the trash step.
    */
   @Delete(':id/purge')
+  @AllowWhenReadOnly()
   purge(@CurrentUser() user: AuthUser, @Param('id', ITEM_ID) id: string) {
     return this.items.purge(user, id);
   }

@@ -134,7 +134,14 @@ docs/marketing/
 !/scripts/script-net-firewall.test.sh
 !/scripts/check-doc-versions.mjs
 !/scripts/check-raw-sql.mjs
+!/scripts/check-prisma-batching.mjs
+!/scripts/check-find-where.mjs
+!/scripts/check-lazy-context.mjs
 !/scripts/raw-sql-baseline.json
+!/scripts/check-storage-keys.mjs
+!/scripts/check-storage-keys.allow
+!/scripts/check-migration-names.mjs
+!/scripts/check-conflict-markers.mjs
 
 # Internal security review documents.  These contain exploitable
 # vulnerability details and MUST NOT be committed.  The committable

@@ -46,6 +46,7 @@ import type * as maplibregl from 'maplibre-gl';
 import type { TerraDraw } from 'terra-draw';
 import { MapFeatureSnapper, type SnapMap } from '@/lib/map-snap';
 import { clientUuid } from '@/lib/uuid';
+import { selectPointerDistance } from './select-pointer-distance';
 
 /**
  * Decimal places terra-draw enforces on every coordinate. Has to match
@@ -268,7 +269,10 @@ export function useTerraDraw(
           new td.TerraDrawCircleMode({ segments: 32 }),
           new td.TerraDrawRectangleMode(),
           new td.TerraDrawFreehandMode({ drawInteraction: 'click-drag' }),
-          new td.TerraDrawSelectMode({ flags: selectFlags(snapping, custom) }),
+          new td.TerraDrawSelectMode({
+            pointerDistance: selectPointerDistance(),
+            flags: selectFlags(snapping, custom),
+          }),
         ],
       });
       drawRef.current = draw;
