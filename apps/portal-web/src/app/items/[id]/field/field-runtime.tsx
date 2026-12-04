@@ -54,6 +54,7 @@ import {
   splitByPrefetchPolicy,
   isServerStampedField,
   stampSubmissionMetadata,
+  placedAtGpsFix,
 } from '@gratis-gis/shared-types';
 import {
   generateFormFromLayer,
@@ -110,7 +111,6 @@ import {
   type CachedFeature,
   type QueueRecord,
 } from '@/lib/offline-store';
-import { placedAtGpsFix } from '@/lib/gps-placement';
 import { buildOfflineRecoveryZip } from '@/lib/offline-export';
 import { formatBytes } from '@/lib/format-bytes';
 import { formatOfflineMessage } from '@/lib/offline-message';
