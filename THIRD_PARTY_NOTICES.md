@@ -51,6 +51,14 @@ outside of npm, with their licenses and provenance.
   `apps/portal-web/src/app/items/[id]/map/map-icons.ts` by
   `scripts/gen-map-icons.cjs`, used as map point symbols.
 
+## Lucide icons in the Android field app
+
+- Source: [lucide](https://lucide.dev/) (`lucide-static`), ISC-licensed.
+- What we ship: about 45 glyphs converted from the SVGs to Android
+  vector drawables in `clients/android/core/design/src/main/res/drawable/`
+  (`ic_lucide_*.xml`, and the three tab icons). They give the app the
+  same icon set as the portal and the field PWA.
+
 ## MapLibre Native for Android
 
 - Source: [maplibre/maplibre-native](https://github.com/maplibre/maplibre-native)
@@ -59,6 +67,25 @@ outside of npm, with their licenses and provenance.
   Android field app (`clients/android/feature/map`), fetched from Maven
   Central at build time. It draws the map, the collection layers and the
   offline `pmtiles://` basemap. It needs no Google Play Services.
+
+## OkHttp (Android field app)
+
+- Source: [square/okhttp](https://github.com/square/okhttp)
+- License: Apache-2.0.
+- What we ship: `com.squareup.okhttp3:okhttp` inside the Android field
+  app, fetched from Maven Central at build time. MapLibre Native and the
+  Ktor client already bring it; the map module names it so it can add the
+  sign-in header to the portal's vector tile requests.
+
+## ZXing core
+
+- Source: [zxing/zxing](https://github.com/zxing/zxing)
+- License: Apache License 2.0.
+- What we ship: the `com.google.zxing:core` library inside the Android
+  field app (`clients/android/feature/camera`), fetched from Maven
+  Central at build time. It reads the barcode and QR codes for a form's
+  barcode question from camera frames on the device. It needs no Google
+  Play Services.
 
 ## Android app tab icons derived from lucide
 

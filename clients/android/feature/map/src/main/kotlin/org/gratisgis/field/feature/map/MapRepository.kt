@@ -13,6 +13,7 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonObject
 import org.gratisgis.field.core.database.AccountScope
+import org.gratisgis.field.core.database.FeatureEntity
 import org.gratisgis.field.core.database.FieldDatabase
 import org.gratisgis.field.core.network.PortalClient
 import java.io.File
@@ -30,10 +31,18 @@ data class MapContent(
   val onlineBasemap: OnlineBasemap?,
   /** `[west, south, east, north]` around the cached features, or around the packages. */
   val bounds: List<Double>?,
+  /**
+   * For a collection that is not downloaded: the portal's vector tile
+   * URL template per [MapLayerSpec.id]. Its layers draw from these
+   * instead of from [geoJson].
+   */
+  val vectorTiles: Map<String, String> = emptyMap(),
+  /** True for a collection drawn from the portal only: it needs a connection. */
+  val onlineOnly: Boolean = false,
 )
 
-/** A collection with a download on this device, for the map's picker. */
-data class MapCollection(val id: String, val title: String)
+/** A collection for the map's picker: downloaded, or (online only) drawn from the portal. */
+data class MapCollection(val id: String, val title: String, val downloaded: Boolean = true)
 
 /**
  * Reads the collection the map shows out of Room (features, layers,
@@ -58,6 +67,68 @@ class MapRepository(
       .map { MapCollection(it.id, it.title) }
   }
 
+  /** Sign the portal's tile requests with the current session. Before the first map is made. */
+  fun useTileAuth() {
+    MapTileAuth.use({ portal()?.apiBaseUrl }) { portal()?.accessToken() }
+  }
+
+  /**
+   * What the picker offers: the downloaded collections and, when the
+   * device is online, the account's other collections, which draw from
+   * the portal as vector tiles (#990). A catalogue that cannot be read
+   * leaves just the downloaded ones.
+   */
+  suspend fun pickerCollections(online: Boolean): List<MapCollection> {
+    val downloaded = downloadedCollections()
+    val client = portal()
+    if (!online || client == null) return downloaded
+    val have = downloaded.map { it.id }.toSet()
+    val others = withTimeoutOrNull(FETCH_TIMEOUT_MS) {
+      runCatching { client.listCollections() }.getOrNull()
+    }.orEmpty()
+      .filter { it.id !in have }
+      .map { MapCollection(it.id, it.title, downloaded = false) }
+    return (downloaded + others).sortedBy { it.title.lowercase() }
+  }
+
+  /**
+   * A collection that is not on the device, drawn from the portal: the
+   * web map's layer order and basemap, and each layer as a vector tile
+   * source. Null when the portal cannot be reached or the collection has
+   * no map; the caller says so. Nothing is written to Room.
+   */
+  suspend fun loadOnline(collectionId: String): MapContent? = withContext(Dispatchers.IO) {
+    val client = portal() ?: return@withContext null
+    withTimeoutOrNull(ONLINE_LOAD_TIMEOUT_MS) {
+      runCatching {
+        val item = client.getItem(collectionId)
+        val mapId = (item.data?.get("mapId") as? JsonPrimitive)?.contentOrNull ?: return@runCatching null
+        val descriptor = descriptorFor(mapId)
+        val layerItems = descriptor.layers.map { it.dataLayerId }.distinct().mapNotNull { id ->
+          runCatching { client.getItem(id) }.getOrNull()?.let { id to it.data }
+        }.toMap()
+        val local = descriptor.layers.mapNotNull { ref ->
+          OnlineLayers.sublayers(ref.dataLayerId, layerItems[ref.dataLayerId]).firstOrNull { it.layerKey == ref.layerKey }
+        }
+        val layers = MapDescriptors.orderLayers(descriptor.layers, local)
+        val bounds = OnlineLayers.union(
+          layers.mapNotNull { OnlineLayers.sublayerBounds(layerItems[it.dataLayerId], it.layerKey) },
+        ) ?: offlineAreas(item.data?.toString().orEmpty()).values.firstOrNull { it.bbox.size == 4 }?.bbox
+        MapContent(
+          collectionId = collectionId,
+          title = item.title,
+          layers = layers,
+          geoJson = emptyMap(),
+          packages = emptyList(),
+          onlineBasemap = descriptor.basemap,
+          bounds = bounds,
+          vectorTiles = layers.associate { it.id to OnlineLayers.tileUrl(client.apiBaseUrl, it.dataLayerId, it.layerKey) },
+          onlineOnly = true,
+        )
+      }.getOrNull()
+    }
+  }
+
   suspend fun load(collectionId: String): MapContent? = withContext(Dispatchers.IO) {
     val account = scope() ?: return@withContext null
     val collection = db.collections().get(collectionId)?.takeIf { account.ownsCollection(it) }
@@ -72,7 +143,7 @@ class MapRepository(
     val sampled = ArrayList<kotlinx.serialization.json.JsonElement>()
     for (spec in layers) {
       val rows = db.features().forLayer(collectionId, spec.dataLayerId, spec.layerKey)
-      geoJson[spec.id] = featureCollection(rows.map { it.featureJson })
+      geoJson[spec.id] = featureCollection(withQueued(account, collectionId, spec, rows))
       if (sampled.size < BOUNDS_SAMPLE) {
         rows.take(BOUNDS_SAMPLE - sampled.size).forEach { row ->
           runCatching { json.parseToJsonElement(row.featureJson) }.getOrNull()?.let(sampled::add)
@@ -107,7 +178,53 @@ class MapRepository(
 
   /** One layer's current cached features, for a refresh after an edit. */
   suspend fun layerGeoJson(collectionId: String, spec: MapLayerSpec): String = withContext(Dispatchers.IO) {
-    featureCollection(db.features().forLayer(collectionId, spec.dataLayerId, spec.layerKey).map { it.featureJson })
+    val rows = db.features().forLayer(collectionId, spec.dataLayerId, spec.layerKey)
+    featureCollection(withQueued(scope(), collectionId, spec, rows))
+  }
+
+  /**
+   * The layer's cached features with this account's unsent edits laid
+   * over them (updates and deletes, see [QueuedEdits]) and its unsent
+   * inserts added.
+   */
+  private suspend fun withQueued(
+    account: AccountScope?,
+    collectionId: String,
+    spec: MapLayerSpec,
+    rows: List<FeatureEntity>,
+  ): List<String> {
+    val mine = if (account == null) {
+      emptyList()
+    } else {
+      db.queue().forCollection(collectionId).filter {
+        it.dataLayerId == spec.dataLayerId && it.layerKey == spec.layerKey && account.ownsQueueRow(it)
+      }
+    }
+    val cached = QueuedEdits.overlay(rows.map { it.globalId to it.featureJson }, mine)
+    return cached + queuedInserts(account, collectionId, spec, rows.map { it.globalId }.toSet())
+  }
+
+  /**
+   * Features captured on this device and not yet on the server, as
+   * Feature texts, so a new record is on the map the moment it is
+   * queued and stays there until the server copy arrives. Rejected
+   * rows are left out (they wait in the Outbox for a decision), and so
+   * is any row whose feature the cache already holds.
+   */
+  private suspend fun queuedInserts(
+    account: AccountScope?,
+    collectionId: String,
+    spec: MapLayerSpec,
+    cachedIds: Set<String>,
+  ): List<String> {
+    if (account == null) return emptyList()
+    return db.queue().forCollection(collectionId)
+      .filter {
+        it.op == "insert" && it.dataLayerId == spec.dataLayerId && it.layerKey == spec.layerKey &&
+          account.ownsQueueRow(it) && it.syncStatus != "rejected" && it.syncStatus != "synced" &&
+          it.globalId !in cachedIds && it.geometryJson != null
+      }
+      .mapNotNull { QueuedEdits.featureFromInsert(it) }
   }
 
   private suspend fun descriptorFor(mapId: String): MapDescriptor {
@@ -161,6 +278,7 @@ class MapRepository(
 
   companion object {
     private const val FETCH_TIMEOUT_MS = 5_000L
+    private const val ONLINE_LOAD_TIMEOUT_MS = 15_000L
     private const val BOUNDS_SAMPLE = 2_000
 
     /** Joins stored Feature texts into one FeatureCollection without re-parsing them. */

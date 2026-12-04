@@ -33,6 +33,15 @@ class MapController {
   internal var layers: List<MapLayerSpec> = emptyList()
   internal val visible = HashSet<String>()
 
+  /** Tile URL template per layer id, for a collection drawn from the portal; empty for a downloaded one. */
+  internal var vectorTiles: Map<String, String> = emptyMap()
+
+  /** The portal tile URL a layer draws from, or null when it draws from the device (for tests). */
+  fun vectorTileUrl(specId: String): String? = vectorTiles[specId]
+
+  /** The ids of the layers on screen, top first (for tests). */
+  fun layerIds(): List<String> = layers.map { it.id }
+
   private var sketchJson: String = EMPTY
   private var deviceJson: String = EMPTY
 
@@ -66,15 +75,24 @@ class MapController {
    */
   fun setSketch(geoJson: String) {
     sketchJson = geoJson
-    (style?.getSource(SKETCH_SOURCE) as? GeoJsonSource)?.setGeoJson(geoJson)
+    ifMain { (liveSource(SKETCH_SOURCE))?.setGeoJson(geoJson) }
   }
 
   fun clearSketch() = setSketch(EMPTY)
 
+  /**
+   * A source of the style now showing, or null when there is none. A
+   * style that is being replaced (or an activity being torn down)
+   * refuses `getSource` with an exception, and a late call from a
+   * screen leaving must not crash the app over a sketch nobody sees.
+   */
+  private fun liveSource(id: String): GeoJsonSource? =
+    runCatching { style?.getSource(id) as? GeoJsonSource }.getOrNull()
+
   /** The device's own position, drawn as a blue dot. Null removes it. M2 feeds this. */
   fun setDeviceLocation(position: LatLon?) {
     deviceJson = if (position == null) EMPTY else MapSketch.points(listOf(position))
-    (style?.getSource(DEVICE_SOURCE) as? GeoJsonSource)?.setGeoJson(deviceJson)
+    ifMain { (liveSource(DEVICE_SOURCE))?.setGeoJson(deviceJson) }
   }
 
   /** Re-read one layer's features from Room and redraw it (after an edit lands). */
@@ -82,8 +100,16 @@ class MapController {
     refreshes.tryEmit(dataLayerId to layerKey)
   }
 
+  /**
+   * Keep the map's logical centre (where the pin sits) in the part of the screen a sheet leaves
+   * free: [bottomPx] of the bottom is not part of the viewport. Zero removes it.
+   */
+  fun setBottomPadding(bottomPx: Int) {
+    ifMain { map?.setPadding(0, 0, 0, bottomPx) }
+  }
+
   fun zoomIn() {
-    map?.animateCamera(org.maplibre.android.camera.CameraUpdateFactory.zoomIn())
+    ifMain { map?.animateCamera(org.maplibre.android.camera.CameraUpdateFactory.zoomIn()) }
   }
 
   fun zoomOut() {
@@ -101,7 +127,7 @@ class MapController {
     } else {
       org.maplibre.android.camera.CameraUpdateFactory.newLatLng(LatLng(position.lat, position.lon))
     }
-    map?.animateCamera(update)
+    ifMain { map?.animateCamera(update) }
   }
 
   internal fun sketchJsonNow(): String = sketchJson
@@ -115,7 +141,7 @@ class MapController {
       if (spec.id !in visible) continue
       val hit = m.queryRenderedFeatures(rect, *spec.hitLayerIds.toTypedArray()).firstOrNull() ?: continue
       val gid = runCatching { hit.getStringProperty("_global_id") }.getOrNull() ?: hit.id() ?: continue
-      return IdentifiedFeature(spec.dataLayerId, spec.layerKey, gid)
+      return IdentifiedFeature(spec.dataLayerId, spec.layerKey, gid, spec.paint.swatchColor(spec.kind))
     }
     return null
   }
@@ -133,6 +159,12 @@ class MapController {
   /** Where [position] is on screen, in pixels of the map view (for tests). */
   fun screenPointOf(position: LatLon): PointF? = onMain {
     map?.projection?.toScreenLocation(LatLng(position.lat, position.lon))
+  }
+
+  /** Run [block] on the main thread, now when already there, otherwise posted (no waiting). */
+  private fun ifMain(block: () -> Unit) {
+    val looper = android.os.Looper.getMainLooper()
+    if (android.os.Looper.myLooper() === looper) block() else android.os.Handler(looper).post(block)
   }
 
   /** MapLibre insists on the main thread; tests call from their own. */
@@ -177,6 +209,25 @@ object MapSketch {
     ) + vertices.map { point(it) },
   )
 
+  /**
+   * A shape being edited: its outline, a dot on each vertex, and the
+   * vertex at [selected] ringed so it can be told from the others.
+   */
+  fun editing(kind: GeometryKind, vertices: List<LatLon>, selected: Int?): String {
+    val shape = when (kind) {
+      GeometryKind.Point -> emptyList()
+      GeometryKind.Line -> listOfNotNull(if (vertices.size >= 2) lineString(vertices) else null)
+      GeometryKind.Polygon -> listOfNotNull(
+        when {
+          vertices.size >= 3 -> polygonFeature(vertices)
+          vertices.size == 2 -> lineString(vertices)
+          else -> null
+        },
+      )
+    }
+    return collection(shape + vertices.mapIndexed { i, v -> point(v, selected = i == selected) })
+  }
+
   private fun collection(features: List<kotlinx.serialization.json.JsonElement>): String =
     buildJsonObject {
       put("type", "FeatureCollection")
@@ -185,14 +236,15 @@ object MapSketch {
 
   private fun position(p: LatLon): JsonArray = buildJsonArray { add(JsonPrimitive(p.lon)); add(JsonPrimitive(p.lat)) }
 
-  private fun feature(geometry: kotlinx.serialization.json.JsonObject) = buildJsonObject {
+  private fun feature(geometry: kotlinx.serialization.json.JsonObject, selected: Boolean = false) = buildJsonObject {
     put("type", "Feature")
-    put("properties", buildJsonObject { })
+    put("properties", buildJsonObject { if (selected) put("selected", true) })
     put("geometry", geometry)
   }
 
-  private fun point(p: LatLon) = feature(
+  private fun point(p: LatLon, selected: Boolean = false) = feature(
     buildJsonObject { put("type", "Point"); put("coordinates", position(p)) },
+    selected,
   )
 
   private fun lineString(v: List<LatLon>) = feature(

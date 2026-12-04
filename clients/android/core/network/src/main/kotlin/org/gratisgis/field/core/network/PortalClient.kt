@@ -20,6 +20,7 @@ import io.ktor.client.request.parameter
 import io.ktor.client.request.patch
 import io.ktor.client.request.post
 import io.ktor.client.request.prepareGet
+import io.ktor.client.request.put
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsChannel
 import io.ktor.client.statement.bodyAsText
@@ -71,7 +72,7 @@ class PortalClient(
         // Presigned PUTs to the storage host must not carry the
         // header (it invalidates the signature); only the api host
         // gets it.
-        sendWithoutRequest { request -> request.url.toString().startsWith(apiBaseUrl) }
+        sendWithoutRequest { request -> isApiUrl(apiBaseUrl, request.url.build()) }
       }
     }
     HttpResponseValidator {
@@ -119,8 +120,10 @@ class PortalClient(
     limit: Int? = null,
     cursor: String? = null,
     at: String? = null,
+    dataCollectionId: String? = null,
   ): String =
     http.get("items/$dataLayerId/layers/${layerKey.encodeURLPathPart()}/geojson") {
+      if (dataCollectionId != null) headers.append("x-data-collection-id", dataCollectionId)
       // A large page on a slow link can take longer than the client's
       // 60 s whole-request limit; the socket timeout still catches a
       // stalled transfer.
@@ -200,14 +203,16 @@ class PortalClient(
    * Single-feature lookup used before conflict re-apply so the write
    * carries the live `_observation_id` (mirrors portal-web probe).
    */
-  suspend fun getFeaturesByEntity(dataLayerId: String, layerKey: String, entity: String): String =
+  suspend fun getFeaturesByEntity(dataLayerId: String, layerKey: String, entity: String, dataCollectionId: String? = null): String =
     http.get("items/$dataLayerId/layers/${layerKey.encodeURLPathPart()}/features") {
+      if (dataCollectionId != null) headers.append("x-data-collection-id", dataCollectionId)
       parameter("entity", entity)
     }.bodyAsText()
 
   /** `POST /api/items/{id}/layers/{key}/features`. Throws PortalError on refusal. */
-  suspend fun insertFeatures(dataLayerId: String, layerKey: String, body: InsertFeaturesRequest): InsertFeaturesResponse =
+  suspend fun insertFeatures(dataLayerId: String, layerKey: String, body: InsertFeaturesRequest, dataCollectionId: String? = null): InsertFeaturesResponse =
     http.post("items/$dataLayerId/layers/${layerKey.encodeURLPathPart()}/features") {
+      if (dataCollectionId != null) headers.append("x-data-collection-id", dataCollectionId)
       contentType(ContentType.Application.Json)
       setBody(body)
     }.body()
@@ -231,6 +236,7 @@ class PortalClient(
     geometry: kotlinx.serialization.json.JsonElement?,
     baseObservationId: String? = null,
     checkOnly: Boolean = false,
+    dataCollectionId: String? = null,
   ): JsonObject? {
     val body = buildJsonObject {
       put("properties", properties)
@@ -239,6 +245,7 @@ class PortalClient(
       if (checkOnly) put("checkOnly", true)
     }
     val text = http.patch("items/$dataLayerId/layers/${layerKey.encodeURLPathPart()}/features/$globalId") {
+      if (dataCollectionId != null) headers.append("x-data-collection-id", dataCollectionId)
       contentType(ContentType.Application.Json)
       setBody(body)
     }.bodyAsText()
@@ -253,8 +260,10 @@ class PortalClient(
     globalId: String,
     baseObservationId: String? = null,
     checkOnly: Boolean = false,
+    dataCollectionId: String? = null,
   ) {
     http.delete("items/$dataLayerId/layers/${layerKey.encodeURLPathPart()}/features/$globalId") {
+      if (dataCollectionId != null) headers.append("x-data-collection-id", dataCollectionId)
       if (baseObservationId != null || checkOnly) {
         contentType(ContentType.Application.Json)
         setBody(
@@ -267,11 +276,91 @@ class PortalClient(
     }
   }
 
+  /**
+   * `POST /api/storage/presign-upload`: a short-lived URL to PUT one
+   * feature attachment to. The size is declared, so the server refuses
+   * an over-cap file here and signs the accepted size into the URL.
+   */
+  suspend fun presignAttachmentUpload(contentType: String, sizeBytes: Long): PresignUploadResponse =
+    http.post("storage/presign-upload") {
+      contentType(ContentType.Application.Json)
+      setBody(PresignUploadRequest(kind = "feature-attachment", contentType = contentType, sizeBytes = sizeBytes))
+    }.body()
+
+  /**
+   * `PUT` the bytes to a presigned URL.
+   *
+   * The URL is signed (SigV4), so an Authorization header would break
+   * it, and the portal's token must not go to the storage host anyway.
+   * The client only sends the bearer token to the API host
+   * (`sendWithoutRequest` above) and this URL is not under it; the
+   * Content-Type must be the one that was presigned.
+   */
+  suspend fun putPresigned(uploadUrl: String, bytes: ByteArray, contentType: String) {
+    http.put(uploadUrl) {
+      // A photo on a poor link can take longer than the 60 s the API
+      // calls get; the socket timeout still ends a stalled transfer.
+      timeout { requestTimeoutMillis = HttpTimeoutConfig.INFINITE_TIMEOUT_MS }
+      contentType(ContentType.parse(contentType))
+      setBody(bytes)
+    }
+  }
+
+  /**
+   * `POST .../features/{globalId}/attachments`: register an object that
+   * is already in storage. The feature has to exist on the server.
+   */
+  suspend fun registerAttachment(
+    dataLayerId: String,
+    layerKey: String,
+    globalId: String,
+    body: RegisterAttachmentRequest,
+  ) {
+    http.post("items/$dataLayerId/layers/${layerKey.encodeURLPathPart()}/features/$globalId/attachments") {
+      contentType(ContentType.Application.Json)
+      setBody(body)
+    }
+  }
+
+  /**
+   * `POST /api/field/queue-manifest`: the device's queue, as metadata
+   * only (no record payloads), so an admin can see what is waiting.
+   * The server answers 204. Throws [PortalError] on refusal; the
+   * caller treats that as best effort.
+   */
+  suspend fun postQueueManifest(body: JsonObject) {
+    http.post("field/queue-manifest") {
+      contentType(ContentType.Application.Json)
+      setBody(body)
+    }
+  }
+
+  /**
+   * The current access token, refreshed when it is about to expire, or
+   * null when signed out. For callers outside this client that talk to
+   * the portal's API themselves (the map's vector tile requests).
+   */
+  suspend fun accessToken(): String? = tokens.accessToken()
+
   override fun close() {
     http.close()
   }
 
   companion object {
+    /**
+     * Whether [url] is under the portal's API: same scheme, host and
+     * port, and a path equal to the API path or below it. A string
+     * prefix would also match `https://host/api-other/...`, which is
+     * not the API, so the token must not go there.
+     */
+    internal fun isApiUrl(apiBaseUrl: String, url: io.ktor.http.Url): Boolean {
+      val base = runCatching { io.ktor.http.Url(apiBaseUrl.trimEnd('/')) }.getOrNull() ?: return false
+      if (url.protocol != base.protocol || url.host != base.host || url.port != base.port) return false
+      val basePath = base.encodedPath.trimEnd('/')
+      val path = url.encodedPath
+      return path == basePath || path.startsWith("$basePath/")
+    }
+
     val defaultJson: Json = Json {
       ignoreUnknownKeys = true
       explicitNulls = false

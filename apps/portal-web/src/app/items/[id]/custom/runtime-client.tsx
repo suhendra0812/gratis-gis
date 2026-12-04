@@ -385,6 +385,25 @@ const AppTimeContext = createContext<AppTimeCtx>({
 const AppRefreshContext = createContext<number>(0);
 
 /**
+ * Set only by the builder canvas: the widget's kind name ("Indicator").
+ * A widget that has no data source says which kind it is, so a canvas
+ * full of unconfigured widgets does not read as a wall of identical
+ * "Needs a source" boxes. The live app leaves it null.
+ */
+const DesignTimeKindLabelContext = createContext<string | null>(null);
+
+/** The "needs a source" empty-state text, named in the builder. */
+function useNeedsSourceText(fallbackKey: 'noLayerBound' | 'noTarget'): string {
+  const t = useT();
+  const kindLabel = useContext(DesignTimeKindLabelContext);
+  return kindLabel
+    ? t('customRuntime.empty.needsSourceNamed', { kind: kindLabel })
+    : fallbackKey === 'noTarget'
+      ? t('customRuntime.empty.noTarget')
+      : t('customRuntime.empty.noLayerBound');
+}
+
+/**
  * Cross-filter: one predicate published by one widget, read by every
  * other widget on the page that reads the same source.
  *
@@ -5113,6 +5132,7 @@ function renderInline(s: string): React.ReactNode {
  */
 function ChartWidgetRender({ widget }: { widget: CustomWidget }) {
   const t = useT();
+  const needsSource = useNeedsSourceText('noTarget');
   // The label for features with no value. It names the bar and is what a
   // click compares against, so the same text is used for both.
   const noValueLabel = t('customRuntime.common.noValue');
@@ -5189,7 +5209,7 @@ function ChartWidgetRender({ widget }: { widget: CustomWidget }) {
         loading: false,
         rows: [],
         truncated: false,
-        error: t('customRuntime.empty.noTarget'),
+        error: needsSource,
       });
       return;
     }
@@ -5538,6 +5558,7 @@ function ChartWidgetRender({ widget }: { widget: CustomWidget }) {
  */
 function IndicatorWidgetRender({ widget }: { widget: CustomWidget }) {
   const t = useT();
+  const needsSource = useNeedsSourceText('noLayerBound');
   if (widget.config.kind !== 'indicator') return null;
   const ctx = useContext(CustomMapsContext);
   const appAt = useAppTime();
@@ -5563,7 +5584,7 @@ function IndicatorWidgetRender({ widget }: { widget: CustomWidget }) {
 
   useEffect(() => {
     if (!target) {
-      setState({ loading: false, value: null, error: t('customRuntime.empty.noLayerBound') });
+      setState({ loading: false, value: null, error: needsSource });
       return;
     }
     if (aggregate !== 'count' && !valueField) {
@@ -5717,6 +5738,7 @@ function IndicatorWidgetRender({ widget }: { widget: CustomWidget }) {
  */
 function FeatureListWidgetRender({ widget }: { widget: CustomWidget }) {
   const t = useT();
+  const needsSource = useNeedsSourceText('noLayerBound');
   const locale = useLocale();
   if (widget.config.kind !== 'feature-list') return null;
   const ctx = useContext(CustomMapsContext);
@@ -5763,7 +5785,7 @@ function FeatureListWidgetRender({ widget }: { widget: CustomWidget }) {
 
   useEffect(() => {
     if (!target) {
-      setState({ loading: false, rows: [], truncated: false, error: t('customRuntime.empty.noLayerBound') });
+      setState({ loading: false, rows: [], truncated: false, error: needsSource });
       return;
     }
     const controller = new AbortController();
@@ -11064,8 +11086,11 @@ export function DesignTimeWidgetPreview({
   sources,
   mapDataByWidget = NO_MAP_DATA,
   basemaps = NO_BASEMAPS,
+  kindLabel = null,
 }: {
   widget: CustomWidget;
+  /** Names the widget's kind in its empty state; see the context. */
+  kindLabel?: string | null;
   resolvedTargets: ResolvedAppTarget[];
   /**
    * The app's data sources, exactly as the runtime receives them.
@@ -11144,6 +11169,7 @@ export function DesignTimeWidgetPreview({
       <AppSourcesContext.Provider value={sourcesById}>
         <AppSourceOrderContext.Provider value={sourceOrder}>
           <CustomMapsContext.Provider value={ctx}>
+            <DesignTimeKindLabelContext.Provider value={kindLabel}>
             <div ref={containerRef} className="flex h-full w-full flex-col">
               {/* #78: mirror the runtime's own display decision. A
                   widget the author set to tool mode ships as a
@@ -11156,6 +11182,7 @@ export function DesignTimeWidgetPreview({
                 renderWidget(widget)
               )}
             </div>
+            </DesignTimeKindLabelContext.Provider>
           </CustomMapsContext.Provider>
         </AppSourceOrderContext.Provider>
       </AppSourcesContext.Provider>

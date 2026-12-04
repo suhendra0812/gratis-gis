@@ -3105,6 +3105,22 @@ export const ptBR: Partial<CatalogShape> = {
     copy: 'Copiar',
     copied: 'Copiado',
   },
+  ownEditWindow: {
+    title: 'Editar os próprios registros',
+    intro:
+      'Os coletores que só podem editar os registros que enviaram podem alterá-los ou excluí-los durante este período depois que o portal os recebeu. Vale o relógio do portal, não o do celular. Proprietários, administradores e pessoas com permissão para editar todos os registros não têm esse limite.',
+    label: 'Janela de edição',
+    never: 'Nunca (sem edição após o envio)',
+    d1: '1 dia',
+    d7: '7 dias',
+    d30: '30 dias (padrão)',
+    d90: '90 dias',
+    y1: '1 ano',
+    custom: 'Personalizada ({value})',
+    saveFailed:
+      'Não foi possível salvar a janela de edição (status {status}).',
+    saved: 'Janela de edição salva.',
+  },
   offlineAreas: {
     title: 'Áreas offline',
     intro:
@@ -4308,6 +4324,16 @@ export const ptBR: Partial<CatalogShape> = {
     fieldAuthorizationUrl: 'URL de autorização',
     fieldTokenUrl: 'URL de token',
     fieldDomain: 'Domínio de e-mail (opcional)',
+    fieldDiscoveryUrl: 'Endereço de descoberta (opcional)',
+    discoveryHelp:
+      'O endereço do emissor do provedor. Preenche abaixo as URLs de autorização e de token. Funciona com Authentik, Keycloak, Okta, Entra e a maioria dos outros.',
+    discover: 'Preencher endereços',
+    discovering: 'Lendo…',
+    discovered: 'URLs de autorização e de token preenchidas. Confira e complete o restante.',
+    errDiscover: 'Não foi possível ler esse endereço.',
+    fieldDefaultRole: 'Função para pessoas novas',
+    roleViewer: 'Visualizador',
+    roleContributor: 'Colaborador',
     fieldClientSecret: 'Segredo do cliente',
     addMethod: 'Adicionar método de entrada',
     adding: 'Adicionando…',
@@ -4367,6 +4393,7 @@ export const ptBR: Partial<CatalogShape> = {
     mapTitle: 'Faça seu primeiro mapa',
     mapDesc:
       'Crie um mapa ou envie dados, ou carregue o conjunto de exemplo para um cenário pronto para explorar e editar.',
+    mapDescNoSample: 'Crie um mapa ou envie dados para começar.',
     mapAction: 'Ir ao conteúdo',
     docsTitle: 'Leia o guia do administrador',
     docsDesc:
@@ -6034,6 +6061,7 @@ export const ptBR: Partial<CatalogShape> = {
       noBoundMap: "Nenhum mapa vinculado.",
       noEditableTargets: "Nenhuma camada de destino editável no mapa vinculado.",
       noLayerBound: "Precisa de uma fonte",
+      needsSourceNamed: "{kind}: precisa de uma fonte",
       noLayers: "Nenhuma camada.",
       noPrintTemplates: "Nenhum modelo de impressão disponível.",
       noTarget: "Precisa de uma fonte",

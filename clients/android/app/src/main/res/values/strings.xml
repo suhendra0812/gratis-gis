@@ -1,4 +1,100 @@
 <resources>
     <string name="app_name">GratisGIS Field</string>
-    <string name="shortcuts_title">Open a screen directly (preview)</string>
+    <string name="signin_portal_url">Portal URL</string>
+    <string name="signin_button">Sign in</string>
+    <string name="signin_engine_failed">The field engine did not start: %1$s</string>
+    <string name="collections_sign_out">Sign out</string>
+    <string name="collections_offline_catalogue">Showing the copies on this device. The portal could not be reached.</string>
+    <string name="collections_empty">No collections yet. Ask an admin to share one with you.</string>
+    <string name="collections_downloaded">Downloaded for offline use</string>
+    <string name="collection_not_downloaded">Not on this device yet. Download it to work without a signal.</string>
+    <string name="collection_downloaded">Downloaded %1$s: %2$d layers, %3$d features.</string>
+    <string name="collection_download">Download for offline use</string>
+    <string name="collection_update">Update the offline copy</string>
+    <string name="collection_downloading">Downloading: %1$d layers, %2$d features so far</string>
+    <string name="collection_open_map">Open on the map</string>
+    <string name="collection_open_map_needs_download">Download it first to add features here.</string>
+    <string name="collection_drafts_title">Drafts</string>
+    <string name="collection_draft_row">%1$s, updated %2$s</string>
+    <string name="collection_draft_discard">Discard</string>
+    <string name="collection_draft_unknown_layer">Feature</string>
+    <plurals name="collections_drafts">
+        <item quantity="one">%1$d draft</item>
+        <item quantity="other">%1$d drafts</item>
+    </plurals>
+    <string name="dialog_cancel">Cancel</string>
+    <string name="discard_title">Discard this feature?</string>
+    <string name="discard_body_no_photos">Its answers will be deleted.</string>
+    <string name="signout_title">Sign out?</string>
+    <string name="signout_body">Signing in again needs a connection to the portal.</string>
+    <plurals name="discard_body_photos">
+        <item quantity="one">Its answers and %1$d photo will be deleted.</item>
+        <item quantity="other">Its answers and %1$d photos will be deleted.</item>
+    </plurals>
+    <plurals name="signout_body_unsent">
+        <item quantity="one">%1$d edit is not sent yet. It stays on this phone, but signing in again needs a connection to the portal.</item>
+        <item quantity="other">%1$d edits are not sent yet. They stay on this phone, but signing in again needs a connection to the portal.</item>
+    </plurals>
+    <string name="collection_offline_areas">Offline areas</string>
+    <string name="collections_account">Account</string>
+    <string name="details_not_set">Not set</string>
+    <string name="details_queued">Queued</string>
+    <string name="details_close">Close</string>
+    <string name="details_loading">Loading</string>
+    <string name="details_missing">This feature is no longer on this device.</string>
+    <string name="details_coordinates">Coordinates</string>
+    <string name="details_queued_note">Not sent yet. It uploads when there is signal.</string>
+    <string name="details_edit">Edit</string>
+    <string name="details_move">Move</string>
+    <string name="details_delete">Delete</string>
+    <string name="details_delete_title">Delete this feature?</string>
+    <string name="details_delete_body">It leaves the map now and is deleted on the portal when it uploads.</string>
+    <string name="edit_title">Edit %1$s</string>
+    <string name="edit_no_changes">Nothing was changed.</string>
+    <plurals name="details_photos">
+        <item quantity="one">%1$d photo</item>
+        <item quantity="other">%1$d photos</item>
+    </plurals>
+    <string name="details_window_closed">This record can no longer be changed. The time for editing it has passed.</string>
+    <plurals name="details_window_days">
+        <item quantity="one">%1$d day left to edit</item>
+        <item quantity="other">%1$d days left to edit</item>
+    </plurals>
+    <plurals name="details_window_hours">
+        <item quantity="one">%1$d hour left to edit</item>
+        <item quantity="other">%1$d hours left to edit</item>
+    </plurals>
+    <plurals name="details_window_minutes">
+        <item quantity="one">%1$d minute left to edit</item>
+        <item quantity="other">%1$d minutes left to edit</item>
+    </plurals>
+    <string name="collections_not_downloaded">Not on this device</string>
+    <string name="collections_manage">Manage this collection</string>
+    <string name="collection_open_online">Open online only</string>
+    <string name="collection_open_online_needs_connection">Needs a connection</string>
+    <string name="location_bar_not_set">Not set</string>
+    <string name="location_bar_update_point">Update Point</string>
+    <string name="location_bar_undo">Undo</string>
+    <string name="location_bar_use_location">Use my location</string>
+    <string name="location_bar_use_location_accuracy">My location ±%1$s m</string>
+    <plurals name="location_bar_vertices">
+        <item quantity="one">%1$d vertex</item>
+        <item quantity="other">%1$d vertices</item>
+    </plurals>
+    <string name="form_sheet_handle">Resize the form</string>
+    <string name="form_sheet_half">Half height</string>
+    <string name="form_sheet_full">Full height</string>
+    <string name="battery_notice">Battery %1$d%%. Low charge.</string>
+    <string name="battery_notice_send">Battery %1$d%%. Send what you have.</string>
+    <string name="map_chip_sync">Sync %1$d</string>
+    <plurals name="map_chip_queued">
+        <item quantity="one">%1$d queued</item>
+        <item quantity="other">%1$d queued</item>
+    </plurals>
+    <plurals name="map_chip_refused">
+        <item quantity="one">%1$d refused</item>
+        <item quantity="other">%1$d refused</item>
+    </plurals>
+    <string name="more_collection_page">Collection page, updates and drafts</string>
+    <string name="more_location">Location and instruments</string>
 </resources>

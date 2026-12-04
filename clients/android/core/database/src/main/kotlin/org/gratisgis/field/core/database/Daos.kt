@@ -137,6 +137,33 @@ interface QueueDao {
   suspend fun byStatus(collectionId: String, status: String): List<QueueEntity>
   @Query("DELETE FROM queue WHERE collectionId = :collectionId AND id = :id") suspend fun delete(collectionId: String, id: String)
 
+  /** Every queued row, oldest first, for the Outbox screen and its badge. */
+  @Query("SELECT * FROM queue ORDER BY queuedAt") fun observeAll(): Flow<List<QueueEntity>>
+
+  /** Rows a drain can still send (pending or failed). Emits on every
+   *  change to the table, so the app reschedules the background drain. */
+  @Query("SELECT COUNT(*) FROM queue WHERE syncStatus IN ('pending', 'failed')")
+  fun observeSendableCount(): Flow<Int>
+
+  /** The collections that have at least one queued row. */
+  @Query("SELECT DISTINCT collectionId FROM queue") suspend fun queuedCollectionIds(): List<String>
+
+  /**
+   * Put a failed or refused row back in line: pending, with its
+   * refusal and attempt history cleared. Conditional, so a row a drain
+   * claimed in the meantime is left alone. Returns the rows changed.
+   */
+  @Query(
+    "UPDATE queue SET syncStatus = 'pending', failureJson = NULL, conflictCurrentJson = NULL, " +
+      "retryCount = NULL, lastAttemptAt = NULL " +
+      "WHERE collectionId = :collectionId AND id = :id AND syncStatus IN ('failed', 'rejected')",
+  )
+  suspend fun requeue(collectionId: String, id: String): Int
+
+  /** Delete a row unless a drain is sending it right now. */
+  @Query("DELETE FROM queue WHERE collectionId = :collectionId AND id = :id AND syncStatus != 'syncing'")
+  suspend fun deleteUnlessSending(collectionId: String, id: String): Int
+
   /**
    * Claim a row for a drain: flip it to 'syncing' and stamp the
    * attempt, but only if it is still in the state the caller saw.
@@ -196,4 +223,121 @@ interface QueueDao {
     replaceChain(collectionId, removeIds, keep)
     return true
   }
+}
+
+@Dao
+interface BlobDao {
+  @Upsert suspend fun upsert(row: BlobEntity)
+  @Query("SELECT * FROM blob WHERE id = :id") suspend fun get(id: String): BlobEntity?
+  @Query("SELECT * FROM blob WHERE id IN (:ids)") suspend fun getAll(ids: List<String>): List<BlobEntity>
+  @Query("SELECT * FROM blob WHERE id IN (:ids)") fun observeAll(ids: List<String>): Flow<List<BlobEntity>>
+  @Query("SELECT * FROM blob ORDER BY capturedAt") suspend fun all(): List<BlobEntity>
+  @Query("SELECT * FROM blob WHERE collectionId = :collectionId ORDER BY capturedAt")
+  suspend fun forCollection(collectionId: String): List<BlobEntity>
+  @Query("SELECT * FROM blob WHERE collectionId = :collectionId AND dataLayerId = :dataLayerId AND layerKey = :layerKey AND globalId = :globalId ORDER BY capturedAt")
+  suspend fun forFeature(collectionId: String, dataLayerId: String, layerKey: String, globalId: String): List<BlobEntity>
+  @Query("SELECT * FROM blob WHERE ownerUserId IS :userId AND portal IS :portal ORDER BY capturedAt")
+  suspend fun forAccount(userId: String?, portal: String?): List<BlobEntity>
+  @Query("DELETE FROM blob WHERE id = :id") suspend fun delete(id: String)
+
+  /**
+   * Files a drain can still upload on their own: layer attachments
+   * (no form question) that are pending or failed. A form's photos go
+   * with the feature's insert instead, so they are counted by its queue
+   * row. Emits on every change, so the app reschedules the background drain.
+   */
+  @Query("SELECT COUNT(*) FROM blob WHERE fieldKey IS NULL AND state IN ('pending', 'failed')")
+  fun observeSendableCount(): Flow<Int>
+
+  @Query("SELECT DISTINCT collectionId FROM blob WHERE fieldKey IS NULL AND state IN ('pending', 'failed')")
+  suspend fun sendableCollectionIds(): List<String>
+
+  /**
+   * Claim a file for an upload attempt, only if it is still as the
+   * caller saw it. 0 rows changed means another drain took it.
+   */
+  @Query(
+    "UPDATE blob SET state = 'uploading', lastAttemptAt = :attemptAt " +
+      "WHERE id = :id AND state = :expectedState AND lastAttemptAt IS :expectedAttemptAt",
+  )
+  suspend fun claim(id: String, expectedState: String, expectedAttemptAt: String?, attemptAt: String): Int
+
+  /** Let a feature's held photos be sent. Returns how many were released. */
+  @Query(
+    "UPDATE blob SET state = 'pending' WHERE collectionId = :collectionId AND dataLayerId = :dataLayerId " +
+      "AND layerKey = :layerKey AND globalId = :globalId AND state = 'held' " +
+      "AND ownerUserId IS :userId AND portal IS :portal",
+  )
+  suspend fun release(collectionId: String, dataLayerId: String, layerKey: String, globalId: String, userId: String?, portal: String?): Int
+
+  /** The bytes are in object storage; a retry goes straight to registering them. */
+  @Query("UPDATE blob SET storageKey = :key, storageUrl = :url, storedAt = :storedAt WHERE id = :id")
+  suspend fun setStorage(id: String, key: String, url: String, storedAt: String)
+
+  /** Write back the result of an attempt. */
+  @Query("UPDATE blob SET state = :state, retryCount = :retryCount, failureJson = :failureJson WHERE id = :id")
+  suspend fun settle(id: String, state: String, retryCount: Int, failureJson: String?)
+}
+
+@Dao
+interface TrackDao {
+  @Insert suspend fun insertTrack(row: TrackEntity)
+  @Insert suspend fun insertPoint(row: TrackPointEntity)
+  @Query("UPDATE track SET pointCount = :pointCount, distanceM = :distanceM WHERE id = :id")
+  suspend fun updateProgress(id: String, pointCount: Int, distanceM: Double)
+  @Query("UPDATE track SET endedAt = :endedAt, pointCount = :pointCount, distanceM = :distanceM WHERE id = :id")
+  suspend fun finish(id: String, endedAt: String, pointCount: Int, distanceM: Double)
+  @Query("SELECT * FROM track WHERE id = :id") suspend fun get(id: String): TrackEntity?
+  @Query("SELECT * FROM track ORDER BY startedAt DESC") fun observeAll(): Flow<List<TrackEntity>>
+  @Query("SELECT * FROM track WHERE endedAt IS NULL ORDER BY startedAt DESC LIMIT 1") suspend fun unfinished(): TrackEntity?
+  @Query("SELECT * FROM track_point WHERE trackId = :trackId ORDER BY fixAtMs, id")
+  suspend fun points(trackId: String): List<TrackPointEntity>
+  @Query("DELETE FROM track WHERE id = :id") suspend fun delete(id: String)
+}
+
+/** Bytes for one collection, as a storage query reports them. */
+data class CollectionBytes(val collectionId: String, val bytes: Long)
+
+/**
+ * What the device holds, per collection, for the account and storage
+ * screen. Sizes of text columns are bytes (cast to a blob first, since
+ * SQLite's LENGTH counts characters on text), so they are close to what
+ * the database file holds without being exact: the file also carries
+ * indexes and free pages.
+ */
+@Dao
+interface StorageDao {
+  /** Prepared basemap packages on disk. */
+  @Query("SELECT collectionId AS collectionId, SUM(sizeBytes) AS bytes FROM offline_package GROUP BY collectionId")
+  suspend fun packageBytes(): List<CollectionBytes>
+
+  /** Cached features. */
+  @Query("SELECT collectionId AS collectionId, SUM(LENGTH(CAST(featureJson AS BLOB))) AS bytes FROM feature GROUP BY collectionId")
+  suspend fun featureBytes(): List<CollectionBytes>
+
+  /** The collection item, its layer schemas and the forms bound to its layers. */
+  @Query(
+    "SELECT collectionId AS collectionId, SUM(bytes) AS bytes FROM (" +
+      "SELECT id AS collectionId, LENGTH(CAST(dataJson AS BLOB)) AS bytes FROM collection " +
+      "UNION ALL " +
+      "SELECT collectionId AS collectionId, LENGTH(CAST(fieldsJson AS BLOB)) AS bytes FROM layer " +
+      "UNION ALL " +
+      "SELECT l.collectionId AS collectionId, LENGTH(CAST(f.schemaJson AS BLOB)) AS bytes FROM form f " +
+      "JOIN (SELECT DISTINCT collectionId, boundFormItemId FROM layer WHERE boundFormItemId IS NOT NULL) l " +
+      "ON l.boundFormItemId = f.id" +
+      ") GROUP BY collectionId",
+  )
+  suspend fun schemaBytes(): List<CollectionBytes>
+
+  /** Edits not yet sent (the Outbox's rows), by the size of what they carry. */
+  @Query(
+    "SELECT collectionId AS collectionId, " +
+      "SUM(LENGTH(CAST(COALESCE(propertiesJson, '') || COALESCE(geometryJson, '') AS BLOB))) AS bytes " +
+      "FROM queue WHERE syncStatus != 'synced' GROUP BY collectionId",
+  )
+  suspend fun queuedBytes(): List<CollectionBytes>
+
+  /** Photos and files waiting to upload. */
+  @Query("SELECT collectionId AS collectionId, SUM(sizeBytes) AS bytes FROM blob GROUP BY collectionId")
+  suspend fun blobBytes(): List<CollectionBytes>
 }

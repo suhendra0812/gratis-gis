@@ -1,4 +1,103 @@
 <resources>
     <string name="app_name">GratisGIS Field</string>
-    <string name="shortcuts_title">Abrir una pantalla directamente (vista previa)</string>
+    <string name="signin_portal_url">URL del portal</string>
+    <string name="signin_button">Iniciar sesión</string>
+    <string name="signin_engine_failed">El motor de campo no se inició: %1$s</string>
+    <string name="collections_sign_out">Cerrar sesión</string>
+    <string name="collections_offline_catalogue">Se muestran las copias de este dispositivo. No se pudo acceder al portal.</string>
+    <string name="collections_empty">Aún no hay colecciones. Pida a un administrador que comparta una con usted.</string>
+    <string name="collections_downloaded">Descargada para uso sin conexión</string>
+    <string name="collection_not_downloaded">Aún no está en este dispositivo. Descárguela para trabajar sin señal.</string>
+    <string name="collection_downloaded">Descargada el %1$s: %2$d capas, %3$d elementos.</string>
+    <string name="collection_download">Descargar para uso sin conexión</string>
+    <string name="collection_update">Actualizar la copia sin conexión</string>
+    <string name="collection_downloading">Descargando: %1$d capas, %2$d elementos hasta ahora</string>
+    <string name="collection_open_map">Abrir en el mapa</string>
+    <string name="collection_open_map_needs_download">Descárguela primero para añadir elementos aquí.</string>
+    <string name="collection_drafts_title">Borradores</string>
+    <string name="collection_draft_row">%1$s, actualizado %2$s</string>
+    <string name="collection_draft_discard">Descartar</string>
+    <string name="collection_draft_unknown_layer">Elemento</string>
+    <plurals name="collections_drafts">
+        <item quantity="one">%1$d borrador</item>
+        <item quantity="other">%1$d borradores</item>
+    </plurals>
+    <string name="dialog_cancel">Cancelar</string>
+    <string name="discard_title">¿Descartar este elemento?</string>
+    <string name="discard_body_no_photos">Se eliminarán sus respuestas.</string>
+    <string name="signout_title">¿Cerrar sesión?</string>
+    <string name="signout_body">Para volver a iniciar sesión se necesita conexión con el portal.</string>
+    <plurals name="discard_body_photos">
+        <item quantity="one">Se eliminarán sus respuestas y %1$d foto.</item>
+        <item quantity="other">Se eliminarán sus respuestas y %1$d fotos.</item>
+    </plurals>
+    <plurals name="signout_body_unsent">
+        <item quantity="one">%1$d edición aún no se ha enviado. Se queda en este teléfono, pero para volver a iniciar sesión se necesita conexión con el portal.</item>
+        <item quantity="other">%1$d ediciones aún no se han enviado. Se quedan en este teléfono, pero para volver a iniciar sesión se necesita conexión con el portal.</item>
+    </plurals>
+    <string name="collection_offline_areas">Zonas sin conexión</string>
+    <string name="collections_account">Cuenta</string>
+    <string name="details_not_set">Sin definir</string>
+    <string name="details_queued">En cola</string>
+    <string name="details_close">Cerrar</string>
+    <string name="details_loading">Cargando</string>
+    <string name="details_missing">Este elemento ya no está en este dispositivo.</string>
+    <string name="details_coordinates">Coordenadas</string>
+    <string name="details_queued_note">Aún no se ha enviado. Se subirá cuando haya señal.</string>
+    <string name="details_edit">Editar</string>
+    <string name="details_move">Mover</string>
+    <string name="details_delete">Eliminar</string>
+    <string name="details_delete_title">¿Eliminar este elemento?</string>
+    <string name="details_delete_body">Sale del mapa ahora y se elimina en el portal cuando se suba.</string>
+    <string name="edit_title">Editar %1$s</string>
+    <string name="edit_no_changes">No se cambió nada.</string>
+    <plurals name="details_photos">
+        <item quantity="one">%1$d foto</item>
+        <item quantity="other">%1$d fotos</item>
+    </plurals>
+    <string name="details_window_closed">Este registro ya no se puede cambiar. El plazo para editarlo ha terminado.</string>
+    <plurals name="details_window_days">
+        <item quantity="one">Queda %1$d día para editar</item>
+        <item quantity="other">Quedan %1$d días para editar</item>
+    </plurals>
+    <plurals name="details_window_hours">
+        <item quantity="one">Queda %1$d hora para editar</item>
+        <item quantity="other">Quedan %1$d horas para editar</item>
+    </plurals>
+    <plurals name="details_window_minutes">
+        <item quantity="one">Queda %1$d minuto para editar</item>
+        <item quantity="other">Quedan %1$d minutos para editar</item>
+    </plurals>
+    <string name="collections_not_downloaded">No está en este dispositivo</string>
+    <string name="collections_manage">Administrar esta colección</string>
+    <string name="collection_open_online">Abrir solo en línea</string>
+    <string name="collection_open_online_needs_connection">Necesita conexión</string>
+    <string name="location_bar_not_set">Sin definir</string>
+    <string name="location_bar_update_point">Actualizar punto</string>
+    <string name="location_bar_undo">Deshacer</string>
+    <string name="location_bar_use_location">Usar mi ubicación</string>
+    <string name="location_bar_use_location_accuracy">Mi ubicación ±%1$s m</string>
+    <plurals name="location_bar_vertices">
+        <item quantity="one">%1$d vértice</item>
+        <item quantity="many">%1$d vértices</item>
+        <item quantity="other">%1$d vértices</item>
+    </plurals>
+    <string name="form_sheet_handle">Cambiar el tamaño del formulario</string>
+    <string name="form_sheet_half">Media altura</string>
+    <string name="form_sheet_full">Altura completa</string>
+    <string name="battery_notice">Batería %1$d%%. Poca carga.</string>
+    <string name="battery_notice_send">Batería %1$d%%. Envía lo que tengas.</string>
+    <string name="map_chip_sync">Sinc. %1$d</string>
+    <plurals name="map_chip_queued">
+        <item quantity="one">%1$d en cola</item>
+        <item quantity="many">%1$d en cola</item>
+        <item quantity="other">%1$d en cola</item>
+    </plurals>
+    <plurals name="map_chip_refused">
+        <item quantity="one">%1$d rechazado</item>
+        <item quantity="many">%1$d rechazados</item>
+        <item quantity="other">%1$d rechazados</item>
+    </plurals>
+    <string name="more_collection_page">Página de la colección, actualizaciones y borradores</string>
+    <string name="more_location">Ubicación e instrumentos</string>
 </resources>

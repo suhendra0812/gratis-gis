@@ -1,0 +1,192 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+package org.gratisgis.field
+
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import org.gratisgis.field.core.testing.Screenshots
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/** The map's header and its controls: the More sheet, the Layers sheet, the Offline chip and the queue chip. */
+@RunWith(AndroidJUnit4::class)
+class MapChromeTest {
+
+  @get:Rule
+  val compose = createEmptyComposeRule()
+
+  private var scenario: ActivityScenario<MainActivity>? = null
+  private val flow by lazy { FieldFlow(compose) }
+
+  @After
+  fun tearDown() {
+    scenario?.close()
+    flow.app.connectivity.setOverride(null)
+    flow.app.settings.leftHanded = false
+    flow.app.useLocationSource(null)
+  }
+
+  private fun openMap() {
+    FixtureSession.install(signedIn = true)
+    scenario = ActivityScenario.launch(MainActivity::class.java)
+    flow.openCollectionPage()
+    flow.download()
+    flow.openOnMap()
+  }
+
+  @Test
+  fun theMoreSheetOpensTheOutbox() {
+    openMap()
+    Screenshots.captureScreen("map-header")
+    flow.tap("map.more")
+    flow.waitForTag("map.more_sheet")
+    Screenshots.captureScreen("map-more-sheet")
+    flow.tap("more.outbox")
+    flow.waitForTag("screen.outbox")
+  }
+
+  @Test
+  fun theMoreSheetOpensTheCollectionPage() {
+    openMap()
+    flow.tap("map.more")
+    flow.tap("more.collection")
+    flow.waitForTag("collection.status")
+  }
+
+  @Test
+  fun theLayersSheetListsTheLayersAsSwitchRows() {
+    openMap()
+    flow.tap("map.layers")
+    flow.waitForTag("map.layer_list")
+    assertTrue(flow.hasTag("map.layer.points"))
+    Screenshots.captureScreen("map-layers-sheet")
+  }
+
+  @Test
+  fun theOfflineChipShowsOnlyWhileOffline() {
+    openMap()
+    flow.app.connectivity.setOverride(true)
+    flow.waitFor(what = "the Offline chip to go") { !flow.hasTag("map.status.offline") }
+    assertFalse(flow.hasTag("map.status.offline"))
+    flow.goOffline()
+    flow.waitForTag("map.status.offline")
+    Screenshots.captureScreen("map-header-offline")
+  }
+
+  private fun bounds(tag: String) = compose.onNodeWithTag(tag).fetchSemanticsNode().boundsInRoot
+
+  @Test
+  fun theThumbStackIsLayersLocateAddAboveEachOtherOnTheRight() {
+    openMap()
+    flow.waitForTag("capture.add")
+    val screen = bounds("map.view")
+    val add = bounds("capture.add")
+    val locate = bounds("map.locate")
+    val layers = bounds("map.layers")
+    assertTrue("Add sits on the right half", add.center.x > screen.center.x)
+    assertTrue("Locate is above Add", locate.bottom <= add.top)
+    assertTrue("Layers is above Locate", layers.bottom <= locate.top)
+    assertTrue("the stack shares one column", kotlin.math.abs(locate.center.x - add.center.x) < 2f && kotlin.math.abs(layers.center.x - add.center.x) < 2f)
+    assertTrue("zoom stays at the top right", bounds("map.zoom_in").top < screen.center.y)
+    Screenshots.captureScreen("map-thumb-stack-right")
+  }
+
+  @Test
+  fun theLeftHandedSettingMirrorsTheThumbStack() {
+    flow.app.settings.leftHanded = true
+    openMap()
+    flow.waitForTag("capture.add")
+    val screen = bounds("map.view")
+    assertTrue("Add moves to the left half", bounds("capture.add").center.x < screen.center.x)
+    assertTrue("Layers follows it", bounds("map.layers").center.x < screen.center.x)
+    assertTrue("Locate follows it", bounds("map.locate").center.x < screen.center.x)
+    Screenshots.captureScreen("map-thumb-stack-left")
+  }
+
+  @Test
+  fun locateAndLayersStayAboveThePlacementPanel() {
+    openMap()
+    flow.tap("capture.add")
+    flow.tap("capture.template.points")
+    flow.waitForTag("capture.panel")
+    // The panel lays out, reports its height, and the stack lifts: wait for it to be clear.
+    flow.waitFor(what = "Locate to clear the placement panel") { bounds("map.locate").bottom <= bounds("capture.panel").top }
+    assertTrue(bounds("map.layers").bottom <= bounds("map.locate").top)
+    compose.onNodeWithTag("map.locate").assertIsDisplayed()
+    Screenshots.captureScreen("map-placing-locate-above-panel")
+  }
+
+  @Test
+  fun offlineIsSpelledOutWhenItIsTheOnlyChip() {
+    openMap()
+    flow.goOffline()
+    flow.waitForTag("map.status.offline")
+    compose.onNodeWithTag("map.status.offline").assertTextContains("Offline", substring = true)
+  }
+
+  @Test
+  fun theGpsPillSaysTheSourceTheAccuracyAndABandWord() {
+    FixtureSession.install(signedIn = true)
+    scenario = ActivityScenario.launch(MainActivity::class.java)
+    flow.openCollectionPage()
+    flow.download()
+    val gps = flow.useManualLocation()
+    flow.openOnMap()
+    gps.emit(38.3581, -81.6349, accuracyM = 3.0)
+    flow.waitForTag("capture.gps_banner")
+    flow.waitFor(what = "the accuracy in the pill") {
+      runCatching { compose.onNodeWithTag("capture.gps_banner").assertTextContains("Excellent", substring = true) }.isSuccess
+    }
+    compose.onNodeWithTag("capture.gps_banner").assertTextContains("GPS", substring = true)
+    Screenshots.captureScreen("map-gps-pill-band")
+  }
+
+  @Test
+  fun theIdleMapDoesNotAskForTheFastGpsRateButPlacingDoes() {
+    FixtureSession.install(signedIn = true)
+    scenario = ActivityScenario.launch(MainActivity::class.java)
+    flow.openCollectionPage()
+    flow.download()
+    val gps = flow.useManualLocation()
+    flow.openOnMap()
+    assertEquals(0, gps.fastHolders)
+    flow.tap("capture.add")
+    flow.tap("capture.template.points")
+    flow.waitForTag("capture.panel")
+    flow.waitFor(what = "the fast rate while placing") { gps.fastHolders > 0 }
+    flow.tap("capture.cancel")
+    flow.waitFor(what = "the rate to drop when placing ends") { gps.fastHolders == 0 }
+  }
+
+  @Test
+  fun aLowBatterySaysSoWithAWayToSend() {
+    openMap()
+    val shell = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().uiAutomation
+    // Read the output to the end: the command is only finished when its stream is.
+    fun adb(cmd: String) {
+      android.os.ParcelFileDescriptor.AutoCloseInputStream(shell.executeShellCommand(cmd)).use { it.readBytes() }
+    }
+    try {
+      adb("dumpsys battery unplug")
+      adb("dumpsys battery set status 3")
+      adb("dumpsys battery set level 15")
+      flow.waitForTag("map.battery")
+      compose.onNodeWithText("15%", substring = true).assertIsDisplayed()
+      Screenshots.captureScreen("map-battery-low")
+      adb("dumpsys battery set level 80")
+      flow.waitFor(what = "the notice to go") { !flow.hasTag("map.battery") }
+    } finally {
+      adb("dumpsys battery reset")
+    }
+  }
+}

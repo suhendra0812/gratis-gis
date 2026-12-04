@@ -3115,6 +3115,22 @@ export const de: Partial<CatalogShape> = {
     copy: 'Kopieren',
     copied: 'Kopiert',
   },
+  ownEditWindow: {
+    title: 'Eigene Datensätze bearbeiten',
+    intro:
+      'Erfasser, die nur selbst eingereichte Datensätze bearbeiten dürfen, können diese so lange ändern oder löschen, nachdem das Portal sie erhalten hat. Maßgeblich ist die Uhr des Portals, nicht die des Telefons. Eigentümer, Administratoren und Personen mit Bearbeitungsrecht für alle Datensätze sind nicht eingeschränkt.',
+    label: 'Bearbeitungsfenster',
+    never: 'Nie (keine Bearbeitung nach dem Einreichen)',
+    d1: '1 Tag',
+    d7: '7 Tage',
+    d30: '30 Tage (Standard)',
+    d90: '90 Tage',
+    y1: '1 Jahr',
+    custom: 'Benutzerdefiniert ({value})',
+    saveFailed:
+      'Das Bearbeitungsfenster konnte nicht gespeichert werden (Status {status}).',
+    saved: 'Bearbeitungsfenster gespeichert.',
+  },
   offlineAreas: {
     title: 'Offline-Gebiete',
     intro:
@@ -4326,6 +4342,16 @@ export const de: Partial<CatalogShape> = {
     fieldAuthorizationUrl: 'Authorize-URL',
     fieldTokenUrl: 'Token-URL',
     fieldDomain: 'E-Mail-Domain (optional)',
+    fieldDiscoveryUrl: 'Discovery-Adresse (optional)',
+    discoveryHelp:
+      'Die Issuer-Adresse des Anbieters. Füllt unten die Autorisierungs- und Token-URL aus. Funktioniert mit Authentik, Keycloak, Okta, Entra und den meisten anderen.',
+    discover: 'Adressen ausfüllen',
+    discovering: 'Wird gelesen…',
+    discovered: 'Autorisierungs- und Token-URL ausgefüllt. Prüfen Sie sie und ergänzen Sie den Rest.',
+    errDiscover: 'Diese Adresse konnte nicht gelesen werden.',
+    fieldDefaultRole: 'Rolle für neue Personen',
+    roleViewer: 'Viewer',
+    roleContributor: 'Mitwirkender',
     fieldClientSecret: 'Client-Geheimnis',
     addMethod: 'Anmeldemethode hinzufügen',
     adding: 'Wird hinzugefügt…',
@@ -4385,6 +4411,7 @@ export const de: Partial<CatalogShape> = {
     mapTitle: 'Erstellen Sie Ihre erste Karte',
     mapDesc:
       'Erstellen Sie eine Karte oder laden Sie Daten hoch, oder laden Sie den Beispieldatensatz für ein fertiges Szenario zum Erkunden und Bearbeiten.',
+    mapDescNoSample: 'Erstellen Sie eine Karte oder laden Sie Daten hoch, um zu beginnen.',
     mapAction: 'Zum Inhalt',
     docsTitle: 'Admin-Leitfaden überfliegen',
     docsDesc:
@@ -6052,6 +6079,7 @@ export const de: Partial<CatalogShape> = {
       noBoundMap: "Keine verknüpfte Karte.",
       noEditableTargets: "Keine bearbeitbaren Zielebenen in der verknüpften Karte.",
       noLayerBound: "Quelle erforderlich",
+      needsSourceNamed: "{kind}: Quelle erforderlich",
       noLayers: "Keine Ebenen.",
       noPrintTemplates: "Keine Druckvorlagen verfügbar.",
       noTarget: "Quelle erforderlich",

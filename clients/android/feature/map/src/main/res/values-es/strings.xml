@@ -6,9 +6,13 @@
     <string name="map_zoom_out">Alejar</string>
     <string name="map_compass">Restablecer orientación</string>
     <string name="map_locate">Mi ubicación</string>
-    <string name="map_online">En línea</string>
     <string name="map_offline">Sin conexión</string>
     <string name="map_loading">Cargando el mapa</string>
     <string name="map_no_collection">Descargue una colección para ver su mapa.</string>
     <string name="map_no_basemap_here">No hay mapa base aquí. Las capas se siguen dibujando; vaya a un área sin conexión o conéctese.</string>
+    <string name="map_online_only_tag">solo en línea</string>
+    <string name="map_online_only_banner">No descargada. Se dibuja desde el portal, así que necesita conexión.</string>
+    <string name="map_online_only_open">Abrir colección</string>
+    <string name="map_online_only_failed">No se pudo cargar esta colección desde el portal. Revisa la conexión y elígela de nuevo.</string>
+    <string name="map_more">Más</string>
 </resources>

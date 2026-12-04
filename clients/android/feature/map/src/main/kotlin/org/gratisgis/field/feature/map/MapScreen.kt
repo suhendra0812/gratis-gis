@@ -5,17 +5,17 @@ import android.graphics.PointF
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -36,14 +36,35 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Switch
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
+import org.gratisgis.field.core.design.Contour
+import org.gratisgis.field.core.design.FieldHeader
+import org.gratisgis.field.core.design.FieldTone
+import org.gratisgis.field.core.design.MapControl
+import org.gratisgis.field.core.design.StatusChip
+import org.gratisgis.field.core.design.Handedness
+import org.gratisgis.field.core.design.LocalHandedness
+import org.gratisgis.field.core.design.ThumbStackBottom
+import org.gratisgis.field.core.design.ThumbStackTop
+import org.gratisgis.field.core.design.headerBottom
+import org.gratisgis.field.core.design.FieldIcon
+import org.gratisgis.field.core.design.FieldIcons
+import org.gratisgis.field.core.design.R as Design
 import org.gratisgis.field.core.design.Spacing
 import org.maplibre.android.MapLibre
 import org.maplibre.android.camera.CameraUpdateFactory
@@ -62,6 +83,10 @@ import org.maplibre.android.maps.MapView
  * @param controller handle for the capture flow; see [MapController].
  * @param onIdentify a tap landed on a feature. M3 opens the details screen from it.
  * @param onLocate the locate button was pressed. M2 starts watching the fix.
+ * @param onCollectionChanged the collection on screen changed (null when none),
+ *   so the capture flow knows which layers can be added to.
+ * @param onOpenCollection the person asked to open a collection's page, from the
+ *   "not downloaded" notice, to download it.
  */
 @Composable
 fun MapScreen(
@@ -72,29 +97,65 @@ fun MapScreen(
   controller: MapController = remember { MapController() },
   onIdentify: (IdentifiedFeature) -> Unit = {},
   onLocate: () -> Unit = {},
+  onCollectionChanged: (String?) -> Unit = {},
+  onOpenCollection: (String) -> Unit = {},
+  onBack: (() -> Unit)? = null,
+  /** The header's chips after the Offline one (the queue and refused counts), supplied by the app. */
+  headerActions: @Composable RowScope.(compact: Boolean) -> Unit = {},
+  offlineInActions: Boolean = false,
+  /** Height of a panel across the bottom (placing, moving): the thumb stack lifts above it. */
+  bottomObstruction: Dp = 0.dp,
+  /** Opens the app's More menu. The header shows its button only when this is set. */
+  onMore: (() -> Unit)? = null,
 ) {
   var collections by remember { mutableStateOf<List<MapCollection>?>(null) }
   var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
   var content by remember { mutableStateOf<MapContent?>(null) }
+  // The selected collection is one the portal draws, and it could not be loaded.
+  var onlineLoadFailed by remember { mutableStateOf(false) }
 
-  LaunchedEffect(repository) { collections = repository.downloadedCollections() }
+  // The downloaded collections, and while online the others, drawn from the portal.
+  LaunchedEffect(repository, online) { collections = repository.pickerCollections(online) }
   val list = collections
   LaunchedEffect(list, preferredCollectionId) {
     if (list != null && list.none { it.id == selectedId }) {
-      selectedId = list.firstOrNull { it.id == preferredCollectionId }?.id ?: list.firstOrNull()?.id
+      selectedId = list.firstOrNull { it.id == preferredCollectionId }?.id
+        ?: list.firstOrNull { it.downloaded }?.id
+        ?: list.firstOrNull()?.id
     }
   }
+  val onCollectionChangedNow by rememberUpdatedState(onCollectionChanged)
+  LaunchedEffect(selectedId) { onCollectionChangedNow(selectedId) }
   // Reload when the collection changes and when the network comes or goes:
   // the web map's order and basemap are only fetched while online.
-  LaunchedEffect(selectedId, online) {
+  LaunchedEffect(selectedId, online, list) {
     val id = selectedId
-    content = if (id == null) null else repository.load(id)
+    val entry = list?.firstOrNull { it.id == id }
+    onlineLoadFailed = false
+    content = when {
+      id == null -> null
+      entry != null && !entry.downloaded -> repository.loadOnline(id).also { onlineLoadFailed = it == null }
+      else -> repository.load(id)
+    }
   }
 
   Box(modifier.fillMaxSize().testTag("screen.map")) {
     val loaded = content
+    // The strip (and its arrow) is part of the loaded map; the other states get just the arrow.
+    if (onBack != null && (list == null || loaded == null)) {
+      IconButton(
+        onClick = onBack,
+        modifier = Modifier.align(Alignment.TopStart).statusBarsPadding().size(Spacing.touchTarget).testTag("map.back"),
+      ) {
+        FieldIcon(FieldIcons.arrowLeft, stringResource(Design.string.nav_back), tint = MaterialTheme.colorScheme.primary)
+      }
+    }
     when {
       list == null -> Text(stringResource(R.string.map_loading), Modifier.align(Alignment.Center))
+      loaded == null && onlineLoadFailed -> Text(
+        stringResource(R.string.map_online_only_failed),
+        Modifier.align(Alignment.Center).padding(Spacing.s16).testTag("map.online_only_failed"),
+      )
       loaded == null -> Text(
         stringResource(R.string.map_no_collection),
         Modifier.align(Alignment.Center).padding(Spacing.s16).testTag("map.empty"),
@@ -107,6 +168,12 @@ fun MapScreen(
         onSelectCollection = { selectedId = it },
         onIdentify = onIdentify,
         onLocate = onLocate,
+        onOpenCollection = onOpenCollection,
+        onBack = onBack,
+        headerActions = headerActions,
+        offlineInActions = offlineInActions,
+        bottomObstruction = bottomObstruction,
+        onMore = onMore,
         repository = repository,
       )
     }
@@ -122,12 +189,20 @@ private fun MapContentView(
   onSelectCollection: (String) -> Unit,
   onIdentify: (IdentifiedFeature) -> Unit,
   onLocate: () -> Unit,
+  onOpenCollection: (String) -> Unit,
+  onBack: (() -> Unit)?,
+  headerActions: @Composable RowScope.(compact: Boolean) -> Unit,
+  offlineInActions: Boolean,
+  bottomObstruction: Dp,
+  onMore: (() -> Unit)?,
   repository: MapRepository,
 ) {
   val context = LocalContext.current
   val lifecycle = LocalLifecycleOwner.current.lifecycle
   val mapView = remember {
     MapLibre.getInstance(context.applicationContext)
+    // Before the first MapView: the portal's vector tiles need the session's token.
+    repository.useTileAuth()
     MapView(context)
   }
   var map by remember { mutableStateOf<MapLibreMap?>(null) }
@@ -140,6 +215,20 @@ private fun MapContentView(
   var bearing by remember { mutableStateOf(0.0) }
   val onIdentifyNow by rememberUpdatedState(onIdentify)
   val density = LocalDensity.current
+  // Scale, logo and attribution sit in the corner opposite the thumb stack, so the thumb never covers them.
+  val ornamentHand = LocalHandedness.current
+  LaunchedEffect(map, ornamentHand) {
+    val m = map ?: return@LaunchedEffect
+    val gravity = android.view.Gravity.BOTTOM or (if (ornamentHand == Handedness.Right) android.view.Gravity.START else android.view.Gravity.END)
+    val margin = with(density) { Spacing.s12.roundToPx() }
+    m.uiSettings.logoGravity = gravity
+    m.uiSettings.setLogoMargins(margin, margin, margin, margin)
+    m.uiSettings.attributionGravity = gravity
+    // The attribution sits beside the logo: MapLibre's own 92dp, plus the extra logo margin set above (its default is 4dp).
+    val besideLogo = with(density) { (92.dp + (Spacing.s12 - 4.dp)).roundToPx() }
+    if (ornamentHand == Handedness.Right) m.uiSettings.setAttributionMargins(besideLogo, margin, margin, margin)
+    else m.uiSettings.setAttributionMargins(margin, margin, besideLogo, margin)
+  }
 
   DisposableEffect(lifecycle, mapView) {
     val observer = LifecycleEventObserver { _, event ->
@@ -199,6 +288,7 @@ private fun MapContentView(
   }
 
   controller.layers = content.layers
+  controller.vectorTiles = content.vectorTiles
   controller.visible.clear()
   controller.visible.addAll(content.layers.filter { visibility[it.id] ?: it.visible }.map { it.id })
 
@@ -262,8 +352,10 @@ private fun MapContentView(
       val spec = content.layers.firstOrNull { it.dataLayerId == dataLayerId && it.layerKey == layerKey }
         ?: return@collect
       val geoJson = repository.layerGeoJson(content.collectionId, spec)
-      (controller.style?.getSource(spec.sourceId) as? org.maplibre.android.style.sources.GeoJsonSource)
-        ?.setGeoJson(geoJson)
+      kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
+        (controller.style?.getSource(spec.sourceId) as? org.maplibre.android.style.sources.GeoJsonSource)
+          ?.setGeoJson(geoJson)
+      }
     }
   }
 
@@ -273,35 +365,68 @@ private fun MapContentView(
       modifier = Modifier.fillMaxSize().testTag("map.view"),
     )
 
-    StatusStrip(content.title, online, Modifier.align(Alignment.TopCenter), collections, onSelectCollection)
+    MapHeader(
+      title = content.title,
+      online = online,
+      collections = collections,
+      onSelect = onSelectCollection,
+      onBack = onBack,
+      actions = headerActions,
+      offlineInActions = offlineInActions,
+      onMore = onMore,
+      modifier = Modifier.align(Alignment.TopCenter),
+    )
 
-    var layersOpen by remember { mutableStateOf(false) }
-    Box(Modifier.align(Alignment.TopStart).padding(top = 52.dp, start = Spacing.s12)) {
-      MapButton("map.layers", stringResource(R.string.map_layers)) { layersOpen = !layersOpen }
-    }
-    if (layersOpen) {
-      LayerList(
-        content.layers,
-        visibility,
-        Modifier.align(Alignment.TopStart).padding(top = 104.dp, start = Spacing.s12),
+    if (content.onlineOnly) {
+      OnlineOnlyNotice(
+        onOpen = { onOpenCollection(content.collectionId) },
+        // Above the thumb stack (Add, Locate, Layers), which would otherwise cover its button.
+        modifier = Modifier.align(Alignment.BottomCenter).padding(start = Spacing.s12, end = Spacing.s12, bottom = ThumbStackTop + Spacing.s8),
       )
     }
 
+    var layersOpen by remember { mutableStateOf(false) }
+    val controlsTop = headerBottom() + Spacing.s8
+    val hand = LocalHandedness.current
+    // The thumb stack: Layers and Locate sit just above the Add button, on the hand's side.
     Column(
-      Modifier.align(Alignment.TopEnd).padding(top = 52.dp, end = Spacing.s12),
+      Modifier
+        .align(hand.stackCorner)
+        .padding(horizontal = Spacing.s16 + (Spacing.fab - Spacing.mapControl) / 2)
+        // Above the Add button; above a placement or Move panel when one is up, as the web app keeps Locate above its sheet.
+        .padding(bottom = maxOf(ThumbStackBottom + Spacing.fab + Spacing.s12, bottomObstruction + Spacing.s8)),
       verticalArrangement = Arrangement.spacedBy(Spacing.s8),
     ) {
-      MapButton("map.zoom_in", stringResource(R.string.map_zoom_in), "+") { controller.zoomIn() }
-      MapButton("map.zoom_out", stringResource(R.string.map_zoom_out), "−") { controller.zoomOut() }
-      MapButton("map.compass", stringResource(R.string.map_compass), "▲", Modifier.rotate((-bearing).toFloat())) {
-        controller.resetNorth()
-      }
-      MapButton("map.locate", stringResource(R.string.map_locate), "◎") { onLocate() }
+      MapControl(
+        FieldIcons.layers,
+        stringResource(R.string.map_layers),
+        onClick = { layersOpen = true },
+        modifier = Modifier.testTag("map.layers"),
+      )
+      MapControl(FieldIcons.locateFixed, stringResource(R.string.map_locate), { onLocate() }, Modifier.testTag("map.locate"))
+    }
+    if (layersOpen) {
+      LayersSheet(content.layers, visibility, onDismiss = { layersOpen = false })
+    }
+
+    // Zoom and compass are used rarely, so they stay at the top right, out of the thumb's way.
+    Column(
+      Modifier.align(Alignment.TopEnd).padding(top = controlsTop, end = Spacing.s12),
+      verticalArrangement = Arrangement.spacedBy(Spacing.s8),
+    ) {
+      MapControl(FieldIcons.plus, stringResource(R.string.map_zoom_in), { controller.zoomIn() }, Modifier.testTag("map.zoom_in"))
+      MapControl(FieldIcons.minus, stringResource(R.string.map_zoom_out), { controller.zoomOut() }, Modifier.testTag("map.zoom_out"))
+      MapControl(
+        FieldIcons.compass,
+        stringResource(R.string.map_compass),
+        { controller.resetNorth() },
+        Modifier.rotate((-bearing).toFloat()).testTag("map.compass"),
+      )
     }
 
     if (choice is BasemapChoice.NoBasemapHere) {
       Surface(
-        Modifier.align(Alignment.BottomStart).padding(Spacing.s12).testTag("map.no_basemap"),
+        Modifier.align(hand.ornamentCorner).padding(start = Spacing.s12, end = Spacing.s12, bottom = Spacing.s48 + Spacing.s12).testTag("map.no_basemap"),
         shape = MaterialTheme.shapes.small,
         color = MaterialTheme.colorScheme.surface,
         tonalElevation = 2.dp,
@@ -312,79 +437,129 @@ private fun MapContentView(
   }
 }
 
+/** The collection on screen is not on the device: it is drawn from the portal and needs a connection. */
 @Composable
-private fun StatusStrip(
-  title: String,
-  online: Boolean,
-  modifier: Modifier,
-  collections: List<MapCollection>,
-  onSelect: (String) -> Unit,
-) {
-  var menu by remember { mutableStateOf(false) }
-  Surface(modifier, tonalElevation = 2.dp, color = MaterialTheme.colorScheme.surface) {
-    Row(
-      Modifier.padding(horizontal = Spacing.s12, vertical = Spacing.s8),
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-      Box(Modifier.weight(1f, fill = false)) {
-        TextButton(onClick = { if (collections.size > 1) menu = true }, modifier = Modifier.testTag("map.title")) {
-          Text(title, style = MaterialTheme.typography.titleSmall)
-        }
-        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-          collections.forEach { c ->
-            DropdownMenuItem(text = { Text(c.title) }, onClick = { menu = false; onSelect(c.id) })
-          }
-        }
-      }
-      Text(
-        stringResource(if (online) R.string.map_online else R.string.map_offline),
-        style = MaterialTheme.typography.labelMedium,
-        modifier = Modifier.padding(start = Spacing.s12).testTag(if (online) "map.status.online" else "map.status.offline"),
-      )
-    }
-  }
-}
-
-@Composable
-private fun LayerList(layers: List<MapLayerSpec>, visibility: SnapshotStateMap<String, Boolean>, modifier: Modifier) {
+private fun OnlineOnlyNotice(onOpen: () -> Unit, modifier: Modifier) {
   Surface(
-    modifier.widthIn(min = 220.dp).testTag("map.layer_list"),
-    shape = MaterialTheme.shapes.medium,
+    modifier.testTag("map.online_only"),
+    shape = MaterialTheme.shapes.small,
     color = MaterialTheme.colorScheme.surface,
     tonalElevation = 3.dp,
     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
   ) {
-    Column(Modifier.padding(Spacing.s8)) {
-      layers.forEach { spec ->
-        Row(verticalAlignment = Alignment.CenterVertically) {
-          Checkbox(
-            checked = visibility[spec.id] ?: spec.visible,
-            onCheckedChange = { visibility[spec.id] = it },
-            modifier = Modifier.testTag("map.layer.${spec.layerKey}"),
-          )
-          Text(spec.title)
-        }
+    Row(
+      Modifier.padding(horizontal = Spacing.s12, vertical = Spacing.s8),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(Spacing.s8),
+    ) {
+      Text(stringResource(R.string.map_online_only_banner), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+      TextButton(onClick = onOpen, modifier = Modifier.testTag("map.online_only.open")) {
+        Text(stringResource(R.string.map_online_only_open))
       }
     }
   }
 }
 
+/** The header: back, the collection's name (a menu when there are several), the Offline chip, the app's chips, More. */
 @Composable
-private fun MapButton(
-  tag: String,
-  description: String,
-  glyph: String? = null,
-  glyphModifier: Modifier = Modifier,
-  onClick: () -> Unit,
+fun MapHeader(
+  title: String,
+  online: Boolean,
+  collections: List<MapCollection>,
+  onSelect: (String) -> Unit,
+  onBack: (() -> Unit)?,
+  actions: @Composable RowScope.(compact: Boolean) -> Unit,
+  offlineInActions: Boolean = false,
+  onMore: (() -> Unit)?,
+  modifier: Modifier,
 ) {
-  OutlinedButton(
-    onClick = onClick,
-    modifier = Modifier.size(44.dp).testTag(tag).semantics { contentDescription = description },
-    contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
-    shape = MaterialTheme.shapes.small,
-  ) {
-    Text(glyph ?: description.take(1), glyphModifier)
+  var menu by remember { mutableStateOf(false) }
+  // On a phone the chips shrink to an icon and a number, so back, a readable title and More always fit.
+  BoxWithConstraints(modifier.fillMaxWidth()) {
+  val compact = maxWidth < COMPACT_HEADER_WIDTH
+  FieldHeader(
+    title = title,
+    onBack = onBack,
+    backDescription = stringResource(Design.string.nav_back),
+    backTestTag = "map.back",
+    titleSlot = {
+      Box {
+        TextButton(
+          onClick = { if (collections.size > 1) menu = true },
+          modifier = Modifier.heightIn(min = Spacing.touchTarget).testTag("map.title"),
+        ) {
+          Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurface)
+          if (collections.size > 1) {
+            FieldIcon(FieldIcons.chevronDown, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, size = 18.dp)
+          }
+        }
+        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+          collections.forEach { c ->
+            DropdownMenuItem(
+              text = {
+                Text(if (c.downloaded) c.title else "${c.title} (${stringResource(R.string.map_online_only_tag)})")
+              },
+              onClick = { menu = false; onSelect(c.id) },
+              modifier = Modifier.testTag("map.collection.${c.id}"),
+            )
+          }
+        }
+      }
+    },
+    actions = {
+      Row(horizontalArrangement = Arrangement.spacedBy(if (compact) 4.dp else Spacing.s8), verticalAlignment = Alignment.CenterVertically) {
+        if (!online && !offlineInActions) {
+          val offline = stringResource(R.string.map_offline)
+          StatusChip(
+            label = if (compact) "" else offline,
+            tone = FieldTone.Warn,
+            icon = FieldIcons.wifiOff,
+            modifier = Modifier.testTag("map.status.offline"),
+            description = offline,
+          )
+        }
+        actions(compact)
+      }
+      if (onMore != null) {
+        IconButton(onClick = onMore, modifier = Modifier.size(Spacing.touchTarget).testTag("map.more")) {
+          FieldIcon(FieldIcons.moreVertical, stringResource(R.string.map_more), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+      }
+    },
+  )
+  }
+}
+
+/** Below this width the header's chips drop their words (every phone; a tablet keeps them). */
+private val COMPACT_HEADER_WIDTH = 480.dp
+
+/** The layer list as a sheet of full-width 56dp switch rows: easy to hit with a glove. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun LayersSheet(layers: List<MapLayerSpec>, visibility: SnapshotStateMap<String, Boolean>, onDismiss: () -> Unit) {
+  ModalBottomSheet(onDismissRequest = onDismiss, containerColor = Contour.colors.surface1) {
+    Column(Modifier.padding(bottom = Spacing.s16).testTag("map.layer_list")) {
+      Text(
+        stringResource(R.string.map_layers),
+        style = MaterialTheme.typography.titleLarge,
+        modifier = Modifier.padding(horizontal = Spacing.gutter, vertical = Spacing.s8),
+      )
+      layers.forEach { spec ->
+        val shown = visibility[spec.id] ?: spec.visible
+        Row(
+          Modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .toggleable(value = shown, role = Role.Switch, onValueChange = { visibility[spec.id] = it })
+            .padding(horizontal = Spacing.gutter)
+            .testTag("map.layer.${spec.layerKey}"),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Text(spec.title, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+          Switch(checked = shown, onCheckedChange = null)
+        }
+      }
+    }
   }
 }
 

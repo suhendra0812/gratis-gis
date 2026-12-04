@@ -3117,6 +3117,22 @@ export const fr: Partial<CatalogShape> = {
     copy: 'Copier',
     copied: 'Copié',
   },
+  ownEditWindow: {
+    title: 'Modifier ses propres enregistrements',
+    intro:
+      'Les collecteurs qui ne peuvent modifier que les enregistrements qu\'ils ont soumis peuvent les changer ou les supprimer pendant cette durée après leur réception par le portail. C\'est l\'horloge du portail qui compte, pas celle du téléphone. Les propriétaires, les administrateurs et les personnes autorisées à modifier tous les enregistrements ne sont pas limités.',
+    label: 'Fenêtre de modification',
+    never: 'Jamais (pas de modification après l\'envoi)',
+    d1: '1 jour',
+    d7: '7 jours',
+    d30: '30 jours (par défaut)',
+    d90: '90 jours',
+    y1: '1 an',
+    custom: 'Personnalisée ({value})',
+    saveFailed:
+      'Impossible d\'enregistrer la fenêtre de modification (statut {status}).',
+    saved: 'Fenêtre de modification enregistrée.',
+  },
   offlineAreas: {
     title: 'Zones hors ligne',
     intro:
@@ -4318,6 +4334,16 @@ export const fr: Partial<CatalogShape> = {
     fieldAuthorizationUrl: 'URL d\'autorisation',
     fieldTokenUrl: 'URL de jeton',
     fieldDomain: 'Domaine e-mail (facultatif)',
+    fieldDiscoveryUrl: 'Adresse de découverte (facultatif)',
+    discoveryHelp:
+      "L'adresse de l'émetteur du fournisseur. Remplit les URL d'autorisation et de jeton ci-dessous. Fonctionne avec Authentik, Keycloak, Okta, Entra et la plupart des autres.",
+    discover: 'Remplir les adresses',
+    discovering: 'Lecture…',
+    discovered: "Les URL d'autorisation et de jeton sont remplies. Vérifiez-les, puis complétez le reste.",
+    errDiscover: 'Impossible de lire cette adresse.',
+    fieldDefaultRole: 'Rôle des nouvelles personnes',
+    roleViewer: 'Visionneuse',
+    roleContributor: 'Contributeur',
     fieldClientSecret: 'Secret client',
     addMethod: 'Ajouter une méthode de connexion',
     adding: 'Ajout…',
@@ -4377,6 +4403,7 @@ export const fr: Partial<CatalogShape> = {
     mapTitle: 'Créez votre première carte',
     mapDesc:
       'Créez une carte ou importez des données, ou chargez le jeu d\'exemple pour un scénario prêt à explorer et modifier.',
+    mapDescNoSample: 'Créez une carte ou importez des données pour commencer.',
     mapAction: 'Aller au contenu',
     docsTitle: 'Parcourez le guide d\'administration',
     docsDesc:
@@ -6044,6 +6071,7 @@ export const fr: Partial<CatalogShape> = {
       noBoundMap: "Aucune carte liée.",
       noEditableTargets: "Aucune couche cible modifiable dans la carte liée.",
       noLayerBound: "Source requise",
+      needsSourceNamed: "{kind} : source requise",
       noLayers: "Aucune couche.",
       noPrintTemplates: "Aucun modèle d'impression disponible.",
       noTarget: "Source requise",

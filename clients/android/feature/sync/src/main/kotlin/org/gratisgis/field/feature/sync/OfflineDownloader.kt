@@ -30,6 +30,7 @@ import org.gratisgis.field.core.database.OfflinePackageEntity
 import org.gratisgis.field.core.engine.FieldEngine
 import org.gratisgis.field.core.network.ItemSummary
 import org.gratisgis.field.core.network.OfflineAreaWithPackage
+import org.gratisgis.field.core.network.OfflinePackageSummary
 import org.gratisgis.field.core.network.PortalClient
 import org.gratisgis.field.core.network.PortalError
 import java.io.File
@@ -54,8 +55,8 @@ data class DownloadProgress(
  * Take a data_collection offline: resolve its map's editable layers,
  * cache their features and schemas, fetch bound forms, and download
  * every ready basemap package. Mirrors `downloadDeployment` in
- * apps/portal-web/src/lib/offline-download.ts, minus pick lists and
- * attachments for now. A layer is cached whole, except that a layer
+ * apps/portal-web/src/lib/offline-download.ts, with pick lists (kept in the form table under a
+ * `picklist:` key) and minus attachments for now. A layer is cached whole, except that a layer
  * with more than [OfflineDownloadRules.LIMIT_TO_AREAS_ABOVE] features
  * is pulled only inside the box around the collection's offline areas
  * (the summary lists those layers).
@@ -202,6 +203,9 @@ class OfflineDownloader(
     // Bound forms.
     report(progress.copy(phase = "forms"))
     var formCount = 0
+    // The pick lists the forms need, from the layers' fields and from hand-built forms.
+    val pickListIds = linkedSetOf<String>()
+    for (layer in layersAfter) pickListIds += PickListRefs.fromFields(layer.fieldsJson)
     for (formId in layersAfter.mapNotNull { it.boundFormItemId }.distinct()) {
       try {
         val form = portal.getItem(formId)
@@ -214,11 +218,29 @@ class OfflineDownloader(
             cachedAt = now,
           ),
         )
+        pickListIds += PickListRefs.fromQuestions(schema["questions"])
         formCount += 1
         report(progress.copy(forms = formCount))
       } catch (t: Throwable) {
         rethrowIfCancelled()
         shortfalls += "form ${formId.take(8)}: ${t.message}"
+        report(progress.copy(shortfalls = shortfalls.toList()))
+      }
+    }
+
+    // Pick lists, kept in the same table as forms under a prefixed key:
+    // a select question's choices come from them at fill-in time.
+    report(progress.copy(phase = "picklists"))
+    for (listId in pickListIds) {
+      try {
+        val list = portal.getItem(listId)
+        val listData = list.data ?: error("pick list has no data")
+        db.forms().upsert(
+          FormEntity(id = PickListRefs.key(listId), schemaJson = listData.toString(), requiredEngineVersion = null, cachedAt = now),
+        )
+      } catch (t: Throwable) {
+        rethrowIfCancelled()
+        shortfalls += "pick list ${listId.take(8)}: ${t.message}"
         report(progress.copy(shortfalls = shortfalls.toList()))
       }
     }
@@ -245,20 +267,9 @@ class OfflineDownloader(
       if (OfflineDownloadRules.isPackageCurrent(storedPackages[entry.area.id], current.id)) continue
       report(progress.copy(detail = entry.area.name, packageBytes = 0, packageTotal = current.sizeBytes))
       try {
-        val file = downloadPackage(collection.id, entry.area.id, current.id) { received, total ->
+        fetchAndRecordPackage(collection.id, entry, current, now) { received, total ->
           report(progress.copy(packageBytes = received, packageTotal = total ?: current.sizeBytes))
         }
-        db.offlinePackages().upsert(
-          OfflinePackageEntity(
-            collectionId = collection.id,
-            areaId = entry.area.id,
-            packageId = current.id,
-            areaName = entry.area.name,
-            filePath = file.absolutePath,
-            sizeBytes = file.length(),
-            downloadedAt = now,
-          ),
-        )
       } catch (t: Throwable) {
         rethrowIfCancelled()
         shortfalls += "package ${entry.area.name}: ${t.message}"
@@ -293,6 +304,46 @@ class OfflineDownloader(
       }
     }
     report(progress.copy(phase = "done", detail = ""))
+  }
+
+  /**
+   * Download one prepared basemap area on its own: its current ready
+   * package, to the device, and its row. For the offline areas screen,
+   * where a person fetches or refreshes one area without re-reading the
+   * collection's features. Throws when the area has no ready package or
+   * the transfer fails; the previous file stays in place until the new
+   * one has arrived whole.
+   */
+  suspend fun downloadArea(collectionId: String, entry: OfflineAreaWithPackage, onProgress: (DownloadProgress) -> Unit) {
+    val current = entry.current?.takeIf { it.status == "ready" } ?: error("This area has no ready basemap package yet")
+    val start = DownloadProgress(phase = "packages", detail = entry.area.name, packageTotal = current.sizeBytes)
+    onProgress(start)
+    fetchAndRecordPackage(collectionId, entry, current, Instant.now().toString()) { received, total ->
+      onProgress(start.copy(packageBytes = received, packageTotal = total ?: current.sizeBytes))
+    }
+    onProgress(start.copy(phase = "done", detail = ""))
+  }
+
+  /** Fetch [current]'s file for [entry]'s area and record it in Room. */
+  private suspend fun fetchAndRecordPackage(
+    collectionId: String,
+    entry: OfflineAreaWithPackage,
+    current: OfflinePackageSummary,
+    downloadedAt: String,
+    onBytes: (Long, Long?) -> Unit,
+  ) {
+    val file = downloadPackage(collectionId, entry.area.id, current.id, onBytes)
+    db.offlinePackages().upsert(
+      OfflinePackageEntity(
+        collectionId = collectionId,
+        areaId = entry.area.id,
+        packageId = current.id,
+        areaName = entry.area.name,
+        filePath = file.absolutePath,
+        sizeBytes = file.length(),
+        downloadedAt = downloadedAt,
+      ),
+    )
   }
 
   private data class LayerPull(val layer: LayerEntity, val applied: Int)
@@ -432,6 +483,7 @@ class OfflineDownloader(
         limit = FULL_PAGE_LIMIT,
         cursor = cursor,
         at = at,
+        dataCollectionId = collectionId,
       )
       val body = json.parseToJsonElement(text).jsonObject
       val features = body["features"]?.jsonArray ?: JsonArray(emptyList())

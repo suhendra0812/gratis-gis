@@ -1,166 +1,562 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package org.gratisgis.field.ui
 
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import org.gratisgis.field.core.design.FieldHeader
+import org.gratisgis.field.core.design.Spacing
+import org.gratisgis.field.core.design.headerBottom
+import org.gratisgis.field.feature.outbox.observeRows
+import org.gratisgis.field.feature.outbox.OutboxModel
+import org.gratisgis.field.core.design.Handedness
+import org.gratisgis.field.core.design.LocalHandedness
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.material3.Button
-import androidx.compose.material3.Icon
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.material3.MaterialTheme
+import android.app.Application
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberNavBackStack
+import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
+import androidx.lifecycle.viewmodel.navigation3.rememberViewModelStoreNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
-import androidx.compose.ui.platform.LocalContext
-import org.gratisgis.field.BuildConfig
 import org.gratisgis.field.FieldApplication
 import org.gratisgis.field.R
-import org.gratisgis.field.core.design.R as Design
-import org.gratisgis.field.core.design.Spacing
-import org.gratisgis.field.feature.camera.CameraPlaceholder
-import org.gratisgis.field.feature.forms.FormPlaceholder
+import androidx.compose.foundation.layout.offset
+import androidx.compose.runtime.DisposableEffect
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
+import org.gratisgis.field.feature.map.LatLon
+import org.gratisgis.field.ui.formcapture.FormLocationBar
+import org.gratisgis.field.core.location.GpsBanners
+import org.gratisgis.field.feature.capture.Reticle
+import org.gratisgis.field.feature.capture.Geometries
+import org.gratisgis.field.feature.capture.Measure
+import org.gratisgis.field.core.design.SheetSnap
+import org.gratisgis.field.core.design.FieldSheet
+import org.gratisgis.field.core.database.LayerEntity
+import org.gratisgis.field.device.gnss.LocationInstrumentsScreen
+import org.gratisgis.field.feature.camera.CameraScreen
+import org.gratisgis.field.feature.capture.CaptureOverlay
+import org.gratisgis.field.feature.capture.CapturePhase
+import org.gratisgis.field.feature.capture.CaptureTemplate
+import org.gratisgis.field.feature.capture.CaptureViewModel
+import org.gratisgis.field.feature.capture.FieldEnginePlacement
+import org.gratisgis.field.feature.capture.LocateRequest
+import org.gratisgis.field.feature.map.GeometryKind
+import org.gratisgis.field.feature.map.MapController
 import org.gratisgis.field.feature.map.FeatureDetailsPlaceholder
 import org.gratisgis.field.feature.map.MapScreen
-import org.gratisgis.field.feature.offline.AccountPlaceholder
-import org.gratisgis.field.feature.offline.OfflineAreasPlaceholder
-import org.gratisgis.field.feature.outbox.OutboxPlaceholder
-import org.gratisgis.field.ui.home.HomeScreen
+import org.gratisgis.field.feature.offline.AccountScreen
+import org.gratisgis.field.feature.offline.OfflineAreasScreen
+import org.gratisgis.field.feature.outbox.OutboxScreen
+import org.gratisgis.field.feature.outbox.observeBadge
+import org.gratisgis.field.ui.capture.PendingPlacement
+import org.gratisgis.field.ui.details.FeatureHost
+import org.gratisgis.field.ui.details.FeatureMode
+import org.gratisgis.field.ui.details.FeatureRef
+import org.gratisgis.field.ui.formcapture.FormCaptureScreen
+import org.gratisgis.field.ui.formcapture.FormCaptureViewModel
+import org.gratisgis.field.core.design.R as Design
+import org.gratisgis.field.core.database.DraftEntity
+import org.gratisgis.field.ui.collection.CollectionScreen
+import org.gratisgis.field.ui.collection.CollectionViewModel
+import org.gratisgis.field.ui.home.CollectionsScreen
 import org.gratisgis.field.ui.home.HomeViewModel
+import org.gratisgis.field.ui.home.SignInScreen
+import androidx.compose.runtime.produceState
+import androidx.activity.compose.BackHandler
 
 /**
- * The app shell. Signed out, the sign-in screen (1a) from [HomeScreen].
- * Signed in, a Navigation 3 stack whose root is the tab host.
+ * The app shell. Signed out, the sign-in screen (1a). Signed in, a
+ * Navigation 3 stack whose root is the tab host.
  */
 @Composable
 fun FieldApp(viewModel: HomeViewModel) {
   val state by viewModel.state.collectAsStateWithLifecycle()
   if (state.signedInAs == null) {
-    HomeScreen(viewModel = viewModel)
+    SignInScreen(viewModel = viewModel)
     return
   }
   val backStack = rememberNavBackStack(Main)
   val pop: () -> Unit = { if (backStack.size > 1) backStack.removeAt(backStack.lastIndex) }
+  val app = LocalContext.current.applicationContext as FieldApplication
+  // The tab and the feature being filled in outlive the pushed screens
+  // (a collection page, the camera) that sit on top of them.
+  var home by rememberSaveable { mutableStateOf(HomeSurface.Collections) }
+  var pendingText by rememberSaveable { mutableStateOf<String?>(null) }
+  // The feature tapped on the map, and what is being done with it.
+  var featureText by rememberSaveable { mutableStateOf<String?>(null) }
   NavDisplay(
     backStack = backStack,
     onBack = pop,
+    // A pushed screen's view models go when it is popped, so a page
+    // reopened later starts from what is on the device now.
+    entryDecorators = listOf(
+      rememberSaveableStateHolderNavEntryDecorator(),
+      rememberViewModelStoreNavEntryDecorator(),
+    ),
     entryProvider = entryProvider {
-      entry<Main> { MainTabs(viewModel = viewModel, open = { backStack.add(it) }) }
-      entry<FormDestination> { PushedScreen(pop) { FormPlaceholder() } }
-      entry<CameraDestination> { PushedScreen(pop) { CameraPlaceholder() } }
-      entry<FeatureDetailsDestination> { PushedScreen(pop) { FeatureDetailsPlaceholder() } }
-      entry<OfflineAreasDestination> { PushedScreen(pop) { OfflineAreasPlaceholder() } }
-      entry<AccountDestination> { PushedScreen(pop) { AccountPlaceholder() } }
+      entry<Main> {
+        MainTabs(
+          viewModel = viewModel,
+          home = home,
+          onHome = { home = it },
+          pendingText = pendingText,
+          onPending = { pendingText = it },
+          featureText = featureText,
+          onFeature = { featureText = it },
+          open = { backStack.add(it) },
+        )
+      }
+      entry<CollectionDestination> { key ->
+        val item = state.collections.firstOrNull { it.id == key.collectionId }
+        if (item == null) {
+          // Nothing to show until the list is there (after a restart it loads a moment late);
+          // a list that loads without this collection means it is gone.
+          if (state.collections.isNotEmpty()) LaunchedEffect(Unit) { pop() }
+        } else {
+          PushedScreen(item.title, pop) {
+            val collectionVm: CollectionViewModel = viewModel(
+              key = item.id,
+              factory = viewModelFactory {
+                initializer { CollectionViewModel(app, item) }
+              },
+            )
+            val online by app.connectivity.online.collectAsStateWithLifecycle()
+            CollectionScreen(
+              viewModel = collectionVm,
+              online = online,
+              onOpenMap = {
+                viewModel.select(item)
+                home = HomeSurface.Map
+                pop()
+              },
+              onOpenOfflineAreas = { backStack.add(OfflineAreasDestination(item.id)) },
+              onResumeDraft = { draft: DraftEntity ->
+                PendingPlacement.fromDraft(draft)?.let {
+                  viewModel.select(item)
+                  pendingText = it.toJson()
+                  home = HomeSurface.Map
+                  pop()
+                }
+              },
+            )
+          }
+        }
+      }
+      entry<CameraDestination> { key ->
+        PushedScreen(null, pop) {
+          val account = app.accountScope()
+          if (account != null) {
+            CameraScreen(
+              target = key.toTarget(),
+              account = account,
+              store = app.blobStore,
+              results = app.photoResults,
+              onDone = pop,
+            )
+          } else {
+            // Not reachable while signed in; keeps the destination's tag either way.
+            Box(Modifier.fillMaxSize().testTag("screen.camera"))
+          }
+        }
+      }
+      entry<FeatureDetailsDestination> { PushedScreen("", pop) { FeatureDetailsPlaceholder() } }
+      entry<OfflineAreasDestination> { key ->
+        val item = state.collections.firstOrNull { it.id == key.collectionId }
+        if (item == null) {
+          if (state.collections.isNotEmpty()) LaunchedEffect(Unit) { pop() }
+        } else {
+          PushedScreen("", pop) { OfflineAreasScreen(app.offlineEnvironment, item) }
+        }
+      }
+      entry<AccountDestination> {
+        var confirmSignOut by remember { mutableStateOf(false) }
+        val unsent by remember(app) { app.outboxEnvironment.observeBadge() }.collectAsStateWithLifecycle(initialValue = 0)
+        if (confirmSignOut) {
+          SignOutDialog(
+            unsentEdits = unsent,
+            onConfirm = {
+              confirmSignOut = false
+              viewModel.signOut()
+            },
+            onCancel = { confirmSignOut = false },
+          )
+        }
+        val leftHanded by app.settings.leftHandedFlow.collectAsStateWithLifecycle()
+        PushedScreen("", pop) {
+          AccountScreen(
+            app.offlineEnvironment,
+            onSignOut = { confirmSignOut = true },
+            leftHanded = leftHanded,
+            onLeftHandedChange = { app.settings.leftHanded = it },
+          )
+        }
+      }
+      entry<OutboxDestination> { PushedScreen("", pop) { OutboxScreen(app.outboxEnvironment) } }
+      entry<LocationInstrumentsDestination> { PushedScreen("", pop) { LocationInstrumentsScreen(app.instruments) } }
     },
   )
 }
 
-/** The bottom navigation and the tab's content (design 1b, 1d, 3a). */
+/** The home of the app: the Collections list, or the map of the collection opened from it. */
 @Composable
-private fun MainTabs(viewModel: HomeViewModel, open: (NavKey) -> Unit) {
-  var tab by rememberSaveable { mutableStateOf(Tab.Collections) }
-  Scaffold(
-    bottomBar = {
-      NavigationBar {
-        Tab.entries.forEach { t ->
-          NavigationBarItem(
-            selected = tab == t,
-            onClick = { tab = t },
-            icon = { Icon(painterResource(t.icon), contentDescription = null) },
-            label = { Text(stringResource(t.label)) },
-            modifier = Modifier.testTag(t.testTag),
-          )
-        }
-      }
-    },
-  ) { inner ->
-    val modifier = Modifier.padding(inner)
-    when (tab) {
-      Tab.Collections -> HomeScreen(viewModel = viewModel, modifier = modifier)
-      Tab.Map -> MapTab(viewModel, modifier, open)
-      Tab.Outbox -> OutboxPlaceholder(modifier)
-    }
-  }
-}
-
-/** The Map tab (design 1d). The developer shortcuts sit under the map in debug builds. */
-@Composable
-private fun MapTab(viewModel: HomeViewModel, modifier: Modifier, open: (NavKey) -> Unit) {
-  val app = LocalContext.current.applicationContext as FieldApplication
-  val state by viewModel.state.collectAsStateWithLifecycle()
-  val online by app.connectivity.online.collectAsStateWithLifecycle()
-  Column(modifier.fillMaxSize()) {
-    MapScreen(
-      repository = app.mapRepository,
-      online = online,
-      preferredCollectionId = state.selected?.id,
-      // M3 opens the details screen from the identify callback; until
-      // then the debug shortcut below is the way to reach it.
-      onIdentify = { },
-      modifier = Modifier.weight(1f),
+private fun MainTabs(
+  viewModel: HomeViewModel,
+  home: HomeSurface,
+  onHome: (HomeSurface) -> Unit,
+  pendingText: String?,
+  onPending: (String?) -> Unit,
+  featureText: String?,
+  onFeature: (String?) -> Unit,
+  open: (NavKey) -> Unit,
+) {
+  // The map keeps the system bars clear, as the old scaffold did; the map's own header takes over in phase 2.
+  val modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBars)
+  when (home) {
+    HomeSurface.Collections -> CollectionsScreen(
+      viewModel = viewModel,
+      onOpen = { item ->
+        viewModel.select(item)
+        // A copy on the device opens straight on its map; anything else goes to its page to be downloaded.
+        viewModel.openTarget(item, onMap = { onHome(HomeSurface.Map) }, onPage = { open(CollectionDestination(item.id)) })
+      },
+      onManage = { item ->
+        viewModel.select(item)
+        open(CollectionDestination(item.id))
+      },
+      onOpenAccount = { open(AccountDestination) },
+      onOpenOutbox = { open(OutboxDestination) },
+      modifier = modifier,
     )
-    // Developer shortcuts: never in a release build (it would reach
-    // the crew). Debug builds, the emulator tests and the CI APK keep them.
-    if (BuildConfig.DEBUG) DestinationShortcuts(open)
+    // The map's header draws under the status bar itself; only the navigation bar is kept clear.
+    HomeSurface.Map -> MapTab(viewModel, Modifier.fillMaxSize().navigationBarsPadding(), pendingText, onPending, featureText, onFeature, open) {
+      // Nothing from this map (an open sheet) goes with the person to the next one.
+      onFeature(null)
+      onHome(HomeSurface.Collections)
+    }
   }
 }
 
 /**
- * Buttons that push each pushed destination, so every one can be
- * reached (and tested) before the screens that really lead there exist.
- * Each brief deletes the button its own flow replaces: M1's add button
- * for the form, A1's photo question for the camera, M1's identify tap
- * for feature details, and O2's collection menu for offline areas and
- * account. Remove this composable when the list is empty. Shown in debug
- * builds only.
+ * The Map tab (design 1d, 1e): the map, and over it the capture flow.
+ * Add, pick a layer, place the geometry at the crosshair or the GPS
+ * fix, fill in the form (a layer with one) and submit; the new feature
+ * is on the map at once from the queue. Backing out of the form keeps
+ * the feature as a draft, place and answers, on its collection's page.
  */
 @Composable
-private fun DestinationShortcuts(open: (NavKey) -> Unit) {
-  // One row under the map, so the map keeps the screen. Debug builds only.
-  Row(horizontalArrangement = Arrangement.spacedBy(Spacing.s4), modifier = Modifier.fillMaxWidth()) {
-    Shortcut("shortcut.form", Design.string.screen_form) { open(FormDestination) }
-    Shortcut("shortcut.camera", Design.string.screen_camera) { open(CameraDestination) }
-    Shortcut("shortcut.feature_details", Design.string.screen_feature_details) { open(FeatureDetailsDestination) }
-    Shortcut("shortcut.offline_areas", Design.string.screen_offline_areas) { open(OfflineAreasDestination) }
-    Shortcut("shortcut.account", Design.string.screen_account) { open(AccountDestination) }
-  }
-}
+private fun MapTab(
+  viewModel: HomeViewModel,
+  modifier: Modifier,
+  pendingText: String?,
+  onPending: (String?) -> Unit,
+  featureText: String?,
+  onFeature: (String?) -> Unit,
+  open: (NavKey) -> Unit,
+  onLeave: () -> Unit,
+) {
+  val app = LocalContext.current.applicationContext as FieldApplication
+  val scope = rememberCoroutineScope()
+  val state by viewModel.state.collectAsStateWithLifecycle()
+  val online by app.connectivity.online.collectAsStateWithLifecycle()
+  val controller = remember { MapController() }
+  val locate = remember { LocateRequest() }
+  val captureVm: CaptureViewModel = viewModel(
+    factory = viewModelFactory {
+      initializer { CaptureViewModel(app.locationSource, FieldEnginePlacement { app.engine.await() }) }
+    },
+  )
 
-@Composable
-private fun RowScope.Shortcut(tag: String, label: Int, onClick: () -> Unit) {
-  Button(
-    onClick = onClick,
-    modifier = Modifier.weight(1f).testTag(tag),
-    contentPadding = PaddingValues(horizontal = Spacing.s4),
-  ) { Text(stringResource(label), maxLines = 1) }
-}
-
-/** A pushed screen with a Back button. Each real screen brings its own top bar later. */
-@Composable
-private fun PushedScreen(onBack: () -> Unit, content: @Composable () -> Unit) {
-  Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-    TextButton(onClick = onBack, modifier = Modifier.testTag("nav.back")) {
-      Text(stringResource(Design.string.nav_back))
+  // The layers of the collection on screen that can take a new feature.
+  var shownCollection by remember { mutableStateOf<String?>(null) }
+  LaunchedEffect(shownCollection) {
+    val id = shownCollection
+    // Only this account's downloaded copy offers Add. A collection drawn online-only,
+    // or another account's cached copy on the same device, offers none.
+    val layers = if (id == null) emptyList() else withContext(Dispatchers.IO) {
+      val scope = app.accountScope()
+      val row = app.db.collections().get(id)
+      if (scope != null && row != null && scope.ownsCollection(row) && row.downloadedAt != null) app.db.layers().forCollection(id) else emptyList()
     }
-    content()
+    captureVm.setTemplates(
+      layers.mapNotNull { l ->
+        val kind = GeometryKind.from(l.geometryType)
+        if (l.addable && kind != null) CaptureTemplate(l.dataLayerId, l.layerKey, l.label, kind) else null
+      },
+    )
   }
+
+  // A placed feature waits here until its form is submitted or left as a draft.
+  val pending = remember(pendingText) { PendingPlacement.fromJson(pendingText) }
+  val pendingLayer by produceState<LayerEntity?>(null, pending?.id) {
+    value = pending?.let { p ->
+      withContext(Dispatchers.IO) { app.db.layers().get(p.collectionId, p.dataLayerId, p.layerKey) }
+    }
+  }
+
+  val featureRef = remember(featureText) { FeatureRef.fromJson(featureText) }
+  var moreOpen by remember { mutableStateOf(false) }
+  if (moreOpen) {
+    MapMoreSheet(
+      onDismiss = { moreOpen = false },
+      // The collection shown on the map, which the title menu can change; the list's pick is only the first guess.
+      onCollectionPage = { (shownCollection ?: state.selected?.id)?.let { open(CollectionDestination(it)) } },
+      onOutbox = { open(OutboxDestination) },
+      onLocation = { open(LocationInstrumentsDestination) },
+    )
+  }
+
+  // Back from the bare map goes to the list; with a form, a feature or a placement open, Back belongs to those.
+  val captureState by captureVm.state.collectAsStateWithLifecycle()
+  // The same condition shows the map's back arrow: during a Move, a placement or with a sheet open it is hidden.
+  val bareMap = pending == null && featureRef == null && captureState.phase == CapturePhase.Idle
+  BackHandler(enabled = bareMap) { onLeave() }
+
+  val leftHanded by app.settings.leftHandedFlow.collectAsStateWithLifecycle()
+  // The height of the placement or Move panel at the bottom, so Locate and Layers stay above it.
+  var panelHeight by remember { mutableStateOf(androidx.compose.ui.unit.Dp(0f)) }
+  // The form sheet's own height, kept apart so one closing never wipes the other's report.
+  var sheetCovered by remember { mutableStateOf(androidx.compose.ui.unit.Dp(0f)) }
+  CompositionLocalProvider(LocalHandedness provides Handedness.of(leftHanded)) {
+  Box(modifier.fillMaxSize()) {
+    MapScreen(
+      repository = app.mapRepository,
+      online = online,
+      preferredCollectionId = state.selected?.id,
+      controller = controller,
+      // A tap on a feature opens its details, unless a form or another feature is already open.
+      onIdentify = { hit ->
+        val collection = shownCollection
+        if (collection != null && pending == null && (featureRef == null || featureRef.mode == FeatureMode.Details) && captureVm.state.value.phase == CapturePhase.Idle) {
+          onFeature(FeatureRef(collection, hit.dataLayerId, hit.layerKey, hit.globalId, swatch = hit.swatch).toJson())
+        }
+      },
+      onLocate = locate::trigger,
+      onCollectionChanged = { shownCollection = it },
+      onOpenCollection = { id -> open(CollectionDestination(id)) },
+      onBack = if (bareMap) onLeave else null,
+      offlineInActions = true,
+      headerActions = { compact -> MapHeaderChips(app, online, compact, open = { open(OutboxDestination) }) },
+      onMore = { moreOpen = true },
+      bottomObstruction = maxOf(panelHeight, sheetCovered),
+      modifier = Modifier.fillMaxSize(),
+    )
+    CaptureOverlay(
+      viewModel = captureVm,
+      location = app.locationSource,
+      controller = controller,
+      locateRequest = locate,
+      onPlaced = { placed ->
+        shownCollection?.let { onPending(PendingPlacement.of(placed, it).toJson()) }
+      },
+      onOpenLocation = { open(LocationInstrumentsDestination) },
+      showAdd = featureRef == null,
+      onPanelHeightChange = { panelHeight = it },
+    )
+
+    // A low battery says so, with a way to send what is waiting while there is still charge.
+    val battery by rememberBattery()
+    val queueRows by remember(app) { app.outboxEnvironment.observeRows() }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val unsent = OutboxModel.summary(queueRows).let { it.waiting + it.sending }
+    battery?.takeIf { it.level != BatteryLevel.Fine }?.let { reading ->
+      BatteryNotice(
+        reading = reading,
+        waiting = if (online) unsent else 0,
+        onOutbox = { open(OutboxDestination) },
+        // Under the GPS pill, and clear of the zoom column on the right.
+        modifier = Modifier.align(Alignment.TopStart).padding(top = headerBottom() + Spacing.s8 + Spacing.touchTarget + Spacing.s8, start = Spacing.s12, end = 72.dp),
+      )
+    }
+
+    if (featureRef != null && pending == null) {
+      FeatureHost(
+        ref = featureRef,
+        controller = controller,
+        onChange = { next -> onFeature(next?.toJson()) },
+        onTakePhoto = { target -> open(CameraDestination.from(target)) },
+        onPanelHeightChange = { panelHeight = it },
+      )
+    }
+
+    val layer = pendingLayer
+    if (pending != null && layer != null) {
+      val close = {
+        onPending(null)
+        controller.refreshLayer(layer.dataLayerId, layer.layerKey)
+      }
+      val formVm: FormCaptureViewModel = viewModel(
+        key = "map-form:${pending.id}:${pending.openId}",
+        factory = viewModelFactory {
+          initializer {
+            FormCaptureViewModel(
+              app,
+              collectionId = pending.collectionId,
+              formId = layer.boundFormItemId,
+              layer = layer,
+              existingDraftId = pending.id,
+              geometry = pending.geometry,
+              gpsFix = pending.fix,
+            )
+          }
+        },
+      )
+      // Backing out keeps the feature as a draft; nothing is asked. Throwing it away is asked.
+      BackHandler { formVm.leave { close() } }
+      var confirmDiscard by remember(pending.openId) { mutableStateOf(false) }
+      var photosToLose by remember(pending.openId) { mutableStateOf(0) }
+      if (confirmDiscard) {
+        DiscardDraftDialog(
+          photoCount = photosToLose,
+          onConfirm = {
+            confirmDiscard = false
+            formVm.discard { close() }
+          },
+          onCancel = { confirmDiscard = false },
+        )
+      }
+      val askDiscard: () -> Unit = {
+        scope.launch {
+          photosToLose = formVm.photoCount()
+          confirmDiscard = true
+        }
+      }
+      // The form sits in a half-height sheet over the live map, as in the web field app: the pin stays
+      // visible above it, the map can still be panned, and the placed feature is drawn where it is.
+      var sheetSnap by rememberSaveable(pending.openId) { mutableStateOf(SheetSnap.Half) }
+      val placedGeometry by formVm.placed.collectAsStateWithLifecycle()
+      val placedKind = (placedGeometry as? kotlinx.serialization.json.JsonObject)?.get("type")?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }
+      val isPoint = placedKind == "Point"
+      val canUndoPlace by formVm.canUndoPlace.collectAsStateWithLifecycle()
+      LaunchedEffect(placedGeometry) { Geometries.sketchOf(placedGeometry)?.let(controller::setSketch) ?: controller.clearSketch() }
+      // Bring the map to the record once when the form opens (a resumed draft, or a point placed from
+      // the fix), so the pin and "Update point" refer to the place the record is.
+      // Kept across the camera screen, so taking a photo does not jump the map back.
+      var framed by rememberSaveable(pending.openId) { mutableStateOf(false) }
+      LaunchedEffect(placedGeometry) {
+        val v = Geometries.verticesOf(placedGeometry)
+        if (!framed && v.isNotEmpty()) {
+          // Wait for the map to be up and framed on its collection, or this move is lost or overridden.
+          controller.cameraCenter.filterNotNull().first()
+          framed = true
+          val mid = LatLon((v.minOf { it.lat } + v.maxOf { it.lat }) / 2, (v.minOf { it.lon } + v.maxOf { it.lon }) / 2)
+          controller.centerOn(mid, maxOf(controller.zoom.value, 17.0))
+        }
+      }
+      val density = androidx.compose.ui.platform.LocalDensity.current
+      LaunchedEffect(sheetCovered) { controller.setBottomPadding(with(density) { sheetCovered.roundToPx() }) }
+      DisposableEffect(Unit) {
+        onDispose {
+          controller.clearSketch()
+          controller.setBottomPadding(0)
+        }
+      }
+      if (isPoint) {
+        // The pin sits in the middle of the part of the map the sheet leaves free.
+        Reticle(Modifier.align(Alignment.Center).offset(y = -(sheetCovered / 2)))
+      }
+      val gps by app.locationSource.state.collectAsStateWithLifecycle()
+      val freshFix = gps.fix?.takeIf { gps.permissionGranted && !GpsBanners.isStale(it, app.locationSource.nowElapsedMs()) }
+      FieldSheet(
+        snap = sheetSnap,
+        onSnapChange = { sheetSnap = it },
+        handleDescription = stringResource(R.string.form_sheet_handle),
+        stateDescription = stringResource(if (sheetSnap == SheetSnap.Half) R.string.form_sheet_half else R.string.form_sheet_full),
+        onCoveredHeightChange = { sheetCovered = it },
+        handleTag = "form.sheet.handle",
+      ) {
+        FormCaptureScreen(
+          formVm,
+          onBack = { formVm.leave { close() } },
+          onSubmitted = { close() },
+          onTakePhoto = { target -> open(CameraDestination.from(target)) },
+          onDiscard = askDiscard,
+          embedded = true,
+          locationBar = {
+            FormLocationBar(
+              vertices = Geometries.verticesOf(placedGeometry),
+              isPoint = isPoint,
+              size = placedKindOf(placedKind)?.let { Measure.describe(it, Geometries.verticesOf(placedGeometry)) },
+              onUndo = if (canUndoPlace) formVm::undoPlace else null,
+              fixAccuracyM = freshFix?.accuracyM,
+              canUseLocation = freshFix != null,
+              onUpdatePoint = {
+                controller.cameraCenter.value?.let { c ->
+                  Geometries.toGeoJson(GeometryKind.Point, listOf(c))?.let { formVm.placeAt(it, null) }
+                }
+              },
+              onUseMyLocation = {
+                freshFix?.let { f -> Geometries.toGeoJson(GeometryKind.Point, listOf(LatLon(f.lat, f.lon)))?.let { formVm.placeAt(it, f) } }
+              },
+            )
+          },
+          modifier = Modifier.weight(1f).testTag("capture.form"),
+        )
+      }
+    }
+  }
+  }
+}
+
+/**
+ * A pushed screen under a header with a back arrow. A null [title] is for
+ * the camera, which is a dark full-screen surface with its own controls;
+ * an empty one is for screens that still draw their own title.
+ */
+@Composable
+private fun PushedScreen(title: String?, onBack: () -> Unit, content: @Composable () -> Unit) {
+  if (title == null) {
+    Box(Modifier.fillMaxSize().safeDrawingPadding()) { content() }
+    return
+  }
+  Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+    FieldHeader(
+      title = title,
+      onBack = onBack,
+      backDescription = stringResource(Design.string.nav_back),
+      backTestTag = "nav.back",
+    )
+    Box(Modifier.weight(1f).fillMaxWidth().navigationBarsPadding().imePadding()) { content() }
+  }
+}
+
+/** The capture kind of a GeoJSON geometry type name, or null for any other. */
+private fun placedKindOf(type: String?): GeometryKind? = when (type) {
+  "Point" -> GeometryKind.Point
+  "LineString" -> GeometryKind.Line
+  "Polygon" -> GeometryKind.Polygon
+  else -> null
 }
