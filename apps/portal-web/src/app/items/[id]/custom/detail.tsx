@@ -16,7 +16,9 @@ import {
   removeWidgetDeep,
 } from '@/lib/custom-app-tree';
 import {
+  createContext,
   useCallback,
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -904,10 +906,8 @@ export function CustomAppDetail({
         // Select / BasemapGallery dropped alongside it). When there
         // are zero or multiple Map widgets we leave mapWidgetId
         // unset; the user picks via the properties panel.
-        const onlyMap =
-          page.widgets.filter((w) => w.kind === 'map').length === 1
-            ? page.widgets.find((w) => w.kind === 'map')
-            : null;
+        const pageMaps = allWidgetsDeep(page.widgets).filter((w) => w.kind === 'map');
+        const onlyMap = pageMaps.length === 1 ? pageMaps[0] : null;
         const widgetWithBinding =
           onlyMap && WIDGETS_BIND_MAP_ID.has(widget.kind)
             ? autoBindMapWidgetId(widget, onlyMap.id)
@@ -4792,7 +4792,37 @@ function WidgetProperties({
  * compact. Inputs disabled when canEdit=false (sharee / read-only
  * viewer of the configuration page).
  */
-function WidgetConfigForm({
+function WidgetConfigForm(props: React.ComponentProps<typeof WidgetConfigFormBody>) {
+  // Every map-following picker names its maps from this one list, so a
+  // Legend, Layer list or Search reads "Map 1 · Parcels" instead of a
+  // slice of the widget id. Maps inside tabs and containers count too.
+  const labels = useMemo(() => {
+    const out: Record<string, string> = {};
+    allWidgetsDeep(props.pageWidgets)
+      .filter((w) => w.kind === 'map')
+      .forEach((w, i) => {
+        const own = w.config.kind === 'map' ? w.config.mapId : undefined;
+        const title = own ? props.mapTitlesById[own] : props.appMapTitle;
+        out[w.id] = title ? `Map ${i + 1} · ${title}` : `Map ${i + 1}`;
+      });
+    return out;
+  }, [props.pageWidgets, props.mapTitlesById, props.appMapTitle]);
+  return (
+    <MapWidgetLabelsContext.Provider value={labels}>
+      <WidgetConfigFormBody {...props} />
+    </MapWidgetLabelsContext.Provider>
+  );
+}
+
+const MapWidgetLabelsContext = createContext<Record<string, string>>({});
+
+/** Readable name for a Map widget in a picker. */
+function useMapWidgetLabel(): (m: CustomWidget) => string {
+  const labels = useContext(MapWidgetLabelsContext);
+  return (m) => labels[m.id] ?? `Map ${m.id.slice(2, 10)}`;
+}
+
+function WidgetConfigFormBody({
   widget,
   canEdit,
   pageWidgets,
@@ -4817,7 +4847,8 @@ function WidgetConfigForm({
 }) {
   // List of map widgets on this page, used by every map-following
   // kind below to pick a binding.
-  const mapWidgets = pageWidgets.filter((w) => w.kind === 'map');
+  const mapWidgets = allWidgetsDeep(pageWidgets).filter((w) => w.kind === 'map');
+  const mapLabel = useMapWidgetLabel();
   switch (widget.config.kind) {
     case 'map':
       return (
@@ -4999,7 +5030,7 @@ function WidgetConfigForm({
               <option value="">None</option>
               {mapWidgets.map((m) => (
                 <option key={m.id} value={m.id}>
-                  Map · {m.id.slice(2, 10)}
+                  {mapLabel(m)}
                 </option>
               ))}
             </select>
@@ -8520,6 +8551,7 @@ function MapBindingPicker({
   onChange: (next: string) => void;
   extra?: React.ReactNode;
 }) {
+  const mapLabel = useMapWidgetLabel();
   return (
     <div className="space-y-3">
       <Field
@@ -8541,7 +8573,7 @@ function MapBindingPicker({
           </option>
           {mapWidgets.map((m) => (
             <option key={m.id} value={m.id}>
-              Map · {m.id.slice(2, 10)}
+              {mapLabel(m)}
             </option>
           ))}
         </select>
@@ -9719,6 +9751,7 @@ function FeatureListConfigEditor({
   mapWidgets: CustomWidget[];
   onChangeConfig: (patch: Record<string, unknown>) => void;
 }) {
+  const mapLabel = useMapWidgetLabel();
   const target = appTargets.find((src) =>
     config.sourceId !== undefined
       ? src.id === config.sourceId
@@ -9823,7 +9856,7 @@ function FeatureListConfigEditor({
           <option value="">First map on the page</option>
           {mapWidgets.map((m) => (
             <option key={m.id} value={m.id}>
-              Map · {m.id.slice(2, 10)}
+              {mapLabel(m)}
             </option>
           ))}
         </select>

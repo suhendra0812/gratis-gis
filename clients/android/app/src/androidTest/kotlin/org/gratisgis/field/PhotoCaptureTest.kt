@@ -3,7 +3,11 @@ package org.gratisgis.field
 
 import android.Manifest
 import android.graphics.BitmapFactory
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -96,13 +100,17 @@ class PhotoCaptureTest {
   private val flow by lazy { FieldFlow(compose) }
 
   /** Sign in, take the fixture collection offline, swap in a form with a photo question, place a point. */
-  private fun openPhotoForm() {
+  private fun openPhotoForm(schema: String = formSchema, attachmentsEnabled: Boolean = true) {
     FixtureSession.install(signedIn = true)
     flow.useManualLocation()
     scenario = ActivityScenario.launch(MainActivity::class.java)
     flow.openCollectionPage()
     flow.download()
-    flow.bindForm(formSchema)
+    flow.bindForm(schema)
+    if (!attachmentsEnabled) runBlocking(Dispatchers.IO) {
+      val rows = app.db.layers().forCollection(FixturePortal.Ids.COLLECTION)
+      app.db.layers().upsertAll(rows.map { it.copy(attachmentsEnabled = false) })
+    }
     // Offline for the map only: the drain below needs the portal.
     app.connectivity.setOverride(false)
     flow.openOnMap()
@@ -122,8 +130,7 @@ class PhotoCaptureTest {
       compose.onAllNodes(hasTestTag("camera.shutter") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
     }
     Screenshots.captureScreen("camera-preview")
-    compose.onNodeWithTag("camera.shutter").performClick()
-    waitFor(what = "thumbnail") { hasTag("camera.thumb.0") }
+    flow.shoot("camera.thumb.0")
     Screenshots.captureScreen("camera-after-capture")
 
     val row = runBlocking(Dispatchers.IO) { app.db.blobs().all() }.single()
@@ -160,14 +167,14 @@ class PhotoCaptureTest {
 
     val result = drain()
     assertEquals(1, result.synced)
-    // Photo first, then the record that carries it, and no separate attachment call.
+    // Photo first, then the record that carries it (then the read-back that caches it), and no separate attachment call.
     val steps = portal.requests
       .filter { "presign-upload" in it.path || "/storage/upload/" in it.path || it.path.endsWith("/features") }
       .map { it.method + " " + if ("presign-upload" in it.path) "presign" else if ("/storage/upload/" in it.path) "put" else "features" }
-    assertEquals(listOf("POST presign", "PUT put", "POST features"), steps)
+    assertEquals(listOf("POST presign", "PUT put", "POST features", "GET features"), steps)
     assertTrue(portal.requestsTo("/attachments").isEmpty())
     assertNull(portal.requests.single { it.method == "PUT" }.authorization)
-    val body = Json.parseToJsonElement(portal.requests.single { it.path.endsWith("/features") }.body!!).jsonObject
+    val body = Json.parseToJsonElement(portal.requests.single { it.method == "POST" && it.path.endsWith("/features") }.body!!).jsonObject
     val feature = body.getValue("features").jsonArray.single().jsonObject
     assertEquals(featureId, feature.getValue("globalId").jsonPrimitive.content)
     val answer = feature.getValue("properties").jsonObject.getValue("photo").jsonArray.single().jsonObject
@@ -179,6 +186,68 @@ class PhotoCaptureTest {
     assertTrue(runBlocking(Dispatchers.IO) { app.db.blobs().all() }.isEmpty())
   }
 
+  private val noPhotoQuestionSchema = """
+    {"schemaVersion":1,"id":"${FixturePortal.Ids.FORM}","title":"Plain survey",
+     "questions":[{"id":"name","type":"text","label":"Name"}]}
+  """.trimIndent()
+
+  @Test
+  fun aFormWithNoPhotoQuestionStillTakesPhotosForTheRecordAndSendsThemAsAttachments() {
+    openPhotoForm(noPhotoQuestionSchema)
+
+    compose.onNodeWithTag("form.photo.add._attachments").performScrollTo().performClick()
+    waitFor(what = "camera screen") { hasTag("screen.camera") }
+    waitFor(what = "shutter enabled") {
+      compose.onAllNodes(hasTestTag("camera.shutter") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+    }
+    flow.shoot("camera.thumb.0")
+    val row = runBlocking(Dispatchers.IO) { app.db.blobs().all() }.single()
+    assertNull("a layer photo belongs to no question", row.fieldKey)
+    assertEquals(BlobStates.HELD, row.state)
+    compose.onNodeWithTag("camera.done").performClick()
+    waitFor(what = "photo in the form") { hasTag("form.photo._attachments.${row.id}") }
+
+    compose.onNodeWithTag("form.submit").performClick()
+    waitFor(what = "record queued") {
+      runBlocking(Dispatchers.IO) { app.db.queue().forCollection(FixturePortal.Ids.COLLECTION) }.isNotEmpty()
+    }
+    assertEquals(BlobStates.PENDING, runBlocking(Dispatchers.IO) { app.db.blobs().all() }.single().state)
+    val queued = runBlocking(Dispatchers.IO) { app.db.queue().forCollection(FixturePortal.Ids.COLLECTION) }.single()
+    app.connectivity.setOverride(null)
+    val result = drain()
+    assertEquals(1, result.synced)
+    assertTrue("sent as an attachment of the new feature", portal.requestsTo("/attachments").isNotEmpty())
+    assertTrue(runBlocking(Dispatchers.IO) { app.db.blobs().all() }.isEmpty())
+
+    // Once sent, the queue row is gone, but the feature stays on the phone: the map and the
+    // details sheet still find it (they said "no longer on this device" and dropped it before).
+    val ref = org.gratisgis.field.ui.details.FeatureRef(queued.collectionId, queued.dataLayerId, queued.layerKey, queued.globalId)
+    assertTrue(runBlocking(Dispatchers.IO) { app.db.queue().forCollection(FixturePortal.Ids.COLLECTION) }.isEmpty())
+    assertTrue(
+      "the sent feature is still cached",
+      runBlocking(Dispatchers.IO) { app.db.features().get(queued.collectionId, queued.dataLayerId, queued.layerKey, queued.globalId) } != null,
+    )
+    val loaded = runBlocking { org.gratisgis.field.ui.details.FeatureLoader(app).load(ref) }
+    assertTrue("the details sheet can open it", loaded != null)
+    assertFalse("and it is no longer waiting to be sent", loaded!!.queued)
+  }
+
+  @Test
+  fun aLayerThatRefusesAttachmentsOffersNoPhotoSection() {
+    openPhotoForm(noPhotoQuestionSchema, attachmentsEnabled = false)
+    compose.onNodeWithTag("form.input.name").assertExists()
+    assertFalse(hasTag("form.photo.add._attachments"))
+    assertFalse(hasTag("form.input._attachments"))
+  }
+
+  @Test
+  fun theCameraAndTheFormShareOneKeyForLayerPhotos() {
+    assertEquals(
+      org.gratisgis.field.feature.camera.LAYER_ATTACHMENTS_KEY,
+      org.gratisgis.field.feature.forms.ui.ATTACHMENTS_PATH,
+    )
+  }
+
   @Test
   fun deletingAPhotoInTheCameraRemovesTheRowAndTheFile() {
     openPhotoForm()
@@ -186,14 +255,82 @@ class PhotoCaptureTest {
     waitFor(what = "shutter enabled") {
       compose.onAllNodes(hasTestTag("camera.shutter") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
     }
-    compose.onNodeWithTag("camera.shutter").performClick()
-    waitFor(what = "thumbnail") { hasTag("camera.thumb.0") }
+    flow.shoot("camera.thumb.0")
     val file = java.io.File(runBlocking(Dispatchers.IO) { app.db.blobs().all() }.single().filePath)
 
     compose.onNodeWithTag("camera.delete.0").performClick()
     waitFor(what = "thumbnail gone") { !hasTag("camera.thumb.0") }
     waitFor(what = "row gone") { runBlocking(Dispatchers.IO) { app.db.blobs().all() }.isEmpty() }
     assertFalse(file.exists())
+  }
+
+  @Test
+  fun aPhotoIsStampedWithTheLiveFixAndSavedShowsOnlyAfterAShot() {
+    openPhotoForm()
+    val gps = app.locationSource as org.gratisgis.field.core.location.ManualLocationSource
+    gps.emit(38.3581, -81.6349, accuracyM = 4.0)
+    compose.onNodeWithTag("form.photo.add.photo").performScrollTo().performClick()
+    waitFor(what = "shutter enabled") {
+      compose.onAllNodes(hasTestTag("camera.shutter") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+    }
+    waitFor(what = "stamp with the fix") {
+      runCatching { compose.onNodeWithTag("camera.stamp").assertTextContains("38.35810", substring = true) }.isSuccess
+    }
+    flow.shoot("camera.thumb.0")
+    val row = runBlocking(Dispatchers.IO) { app.db.blobs().all() }.single()
+    val ll = FloatArray(2)
+    val hasPosition = android.media.ExifInterface(row.filePath).getLatLong(ll)
+    assertTrue("the JPEG carries the fix", hasPosition && Math.abs(ll[0] - 38.3581) < 1e-3 && Math.abs(ll[1] + 81.6349) < 1e-3)
+    // Saved shows after a shot, but not after a delete.
+    waitFor(what = "saved") { hasTag("camera.saved") }
+    waitFor(what = "saved gone") { !hasTag("camera.saved") }
+    compose.onNodeWithTag("camera.delete.0").performClick()
+    waitFor(what = "thumbnail gone") { !hasTag("camera.thumb.0") }
+    assertFalse("a delete does not say Saved", hasTag("camera.saved"))
+  }
+
+  @Test
+  fun theCameraStaysOpenForSeveralShotsAndCountsThem() {
+    openPhotoForm()
+    compose.onNodeWithTag("form.photo.add.photo").performScrollTo().performClick()
+    waitFor(what = "shutter enabled") {
+      compose.onAllNodes(hasTestTag("camera.shutter") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+    }
+    val shutter = compose.onNodeWithTag("camera.shutter").getBoundsInRoot()
+    assertTrue("shutter is at least 72dp, was ${shutter.right - shutter.left}", shutter.right - shutter.left >= 72.dp)
+    flow.shoot("camera.thumb.0")
+    flow.shoot("camera.thumb.1")
+    compose.onNodeWithTag("camera.count").assertTextEquals("Photos: 2")
+    assertEquals(2, runBlocking(Dispatchers.IO) { app.db.blobs().all() }.size)
+  }
+
+  @Test
+  fun removingAPhotoFromTheFormAsksFirst() {
+    openPhotoForm()
+    compose.onNodeWithTag("form.photo.add.photo").performScrollTo().performClick()
+    waitFor(what = "shutter enabled") {
+      compose.onAllNodes(hasTestTag("camera.shutter") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+    }
+    flow.shoot("camera.thumb.0")
+    val row = runBlocking(Dispatchers.IO) { app.db.blobs().all() }.single()
+    compose.onNodeWithTag("camera.done").performClick()
+    waitFor(what = "photo in the form") { hasTag("form.photo.photo.${row.id}") }
+
+    // Remove asks first; Keep leaves the photo and its file alone.
+    compose.onNodeWithTag("form.photo.remove.photo.${row.id}").performScrollTo().performClick()
+    waitFor(what = "confirm") { hasTag("form.photo.discard.keep.photo") }
+    compose.onNodeWithTag("form.photo.discard.keep.photo").performClick()
+    waitFor(what = "dialog closed") { !hasTag("form.photo.discard.keep.photo") }
+    assertTrue(java.io.File(row.filePath).exists())
+    assertTrue(hasTag("form.photo.photo.${row.id}"))
+
+    // Discard removes the row and the file.
+    compose.onNodeWithTag("form.photo.remove.photo.${row.id}").performScrollTo().performClick()
+    waitFor(what = "confirm again") { hasTag("form.photo.discard.confirm.photo") }
+    compose.onNodeWithTag("form.photo.discard.confirm.photo").performClick()
+    waitFor(what = "photo gone") { !hasTag("form.photo.photo.${row.id}") }
+    waitFor(what = "row gone") { runBlocking(Dispatchers.IO) { app.db.blobs().all() }.isEmpty() }
+    assertFalse(java.io.File(row.filePath).exists())
   }
 
   @Test
@@ -213,7 +350,7 @@ class PhotoCaptureTest {
       .map { it.method to it.path.substringAfterLast('/').let { last -> if (last.all(Char::isDigit)) "upload" else last } }
     assertEquals(
       listOf(
-        "POST" to "features",
+        "POST" to "features", "GET" to "features",
         "POST" to "presign-upload", "PUT" to "upload", "POST" to "attachments",
         "POST" to "presign-upload", "PUT" to "upload", "POST" to "attachments",
       ),
@@ -311,6 +448,86 @@ class PhotoCaptureTest {
     assertTrue(registered.none { "earlier-stale" in it })
   }
 
+  @Test
+  fun aFormPhotoGoesUpWithItsInsertAndOnlyThatFileIsDeleted() {
+    FixtureSession.install(signedIn = true)
+    val globalId = UUID.randomUUID().toString()
+    seedInsert(globalId)
+    val sent = seedBlob(globalId, "sent", fieldKey = "photo")
+
+    assertEquals(1, drain().synced)
+
+    assertTrue("the insert carried the photo", portal.requests.first { it.method == "POST" && it.path.endsWith("/features") }.body!!.contains("fixture/"))
+    assertFalse(sent.exists())
+    assertTrue(runBlocking(Dispatchers.IO) { app.db.blobs().all() }.isEmpty())
+  }
+
+  @Test
+  fun anInsertThatHadAlreadyLandedDeletesItsOwnPhotosAndKeepsALaterEditsPhoto() {
+    FixtureSession.install(signedIn = true)
+    val globalId = UUID.randomUUID().toString()
+    // An earlier attempt created the feature (with P1) and only the answer was lost.
+    portal.setLiveFeature(globalId, """{"type":"Feature","geometry":null,"properties":{"_global_id":"$globalId"}}""")
+    seedInsert(globalId, mayHaveReachedServer = true)
+    val first = seedBlob(globalId, "first-attempt", state = BlobStates.INSERT_SENT, fieldKey = "photo")
+    // P2 was released by a later edit of the feature and belongs to that edit's own update row.
+    val later = seedBlob(globalId, "later-edit", fieldKey = "photo")
+
+    assertEquals(1, drain().synced)
+
+    assertFalse("the photo the first attempt sent is deleted", first.exists())
+    assertTrue("the photo for the later edit is still on the device", later.isFile)
+    assertEquals(1, runBlocking(Dispatchers.IO) { app.db.blobs().all() }.size)
+    assertTrue(portal.requests.none { it.method == "POST" && it.path.endsWith("/features") })
+    assertTrue("nothing is uploaded again", portal.requestsTo("presign-upload").isEmpty())
+  }
+
+  @Test
+  fun aDrainStopsWhenTheSessionMovedToAnotherAccount() {
+    FixtureSession.install(signedIn = true)
+    val globalId = UUID.randomUUID().toString()
+    seedInsert(globalId)
+
+    val result = runBlocking(Dispatchers.IO) {
+      PortalClient("${portal.baseUrl}/api", app.auth, portal.engine()).use { client ->
+        QueueDrain(app.db, app.engine.await(), client, app.blobStore, sessionMatches = { false })
+          .drain(FixturePortal.Ids.COLLECTION, scope, manual = true)
+      }
+    }
+
+    assertEquals(0, result.synced)
+    assertTrue("nothing went out under the other account's token", portal.requests.none { it.method == "POST" && it.path.endsWith("/features") })
+    assertEquals("the row waits for its owner", 1, runBlocking(Dispatchers.IO) { app.db.queue().forCollection(FixturePortal.Ids.COLLECTION) }.size)
+  }
+
+  @Test
+  fun aDraftForARecordAlreadyQueuedIsDroppedAtStartup() {
+    FixtureSession.install(signedIn = true)
+    val globalId = UUID.randomUUID().toString()
+    seedInsert(globalId)
+    val other = UUID.randomUUID().toString()
+    runBlocking(Dispatchers.IO) {
+      for (id in listOf(globalId, other)) {
+        app.db.drafts().upsert(
+          org.gratisgis.field.core.database.DraftEntity(
+            id = id,
+            collectionId = FixturePortal.Ids.COLLECTION,
+            formId = "points",
+            layerKey = "points",
+            dataLayerId = FixturePortal.Ids.DATA_LAYER,
+            responseJson = "{}",
+            updatedAt = Instant.now().toString(),
+            ownerUserId = FixtureTokens.SUBJECT,
+            portal = scope.portal,
+          ),
+        )
+      }
+      app.reconcileDrafts()
+    }
+    val left = runBlocking(Dispatchers.IO) { app.db.drafts().all() }.map { it.id }
+    assertEquals("only the draft with no queued record stays", listOf(other), left)
+  }
+
   private fun drain(manual: Boolean = true): SyncResult = runBlocking(Dispatchers.IO) {
     PortalClient("${portal.baseUrl}/api", app.auth, portal.engine()).use { client ->
       QueueDrain(app.db, app.engine.await(), client, app.blobStore)
@@ -318,7 +535,7 @@ class PhotoCaptureTest {
     }
   }
 
-  private fun seedInsert(globalId: String) = runBlocking(Dispatchers.IO) {
+  private fun seedInsert(globalId: String, mayHaveReachedServer: Boolean = false) = runBlocking(Dispatchers.IO) {
     app.db.queue().upsert(
       QueueEntity(
         id = UUID.randomUUID().toString(),
@@ -332,6 +549,7 @@ class PhotoCaptureTest {
         queuedAt = Instant.now().toString(),
         schemaHash = "fixture",
         syncStatus = "pending",
+        mayHaveReachedServer = mayHaveReachedServer,
         failureJson = null,
         lastAttemptAt = null,
         retryCount = null,

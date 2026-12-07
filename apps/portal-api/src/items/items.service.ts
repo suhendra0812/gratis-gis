@@ -15,6 +15,10 @@ import {
   defaultThumbnailDesign,
   findUnsafeMapColors,
   safeNavigationUrl,
+  COLLECTION_ENTRIES,
+  GPS_ACCURACY_MAX_M,
+  GPS_ACCURACY_MIN_M,
+  isValidRequiredAccuracy,
   isValidOwnEditWindow,
   isShareClipGeometry,
   sanitizeAttributionHtml,
@@ -33,6 +37,7 @@ import { isClosedGeoLimit } from '../common/closed-geo-limit.js';
 import { prepareExpressionData } from '../expressions/expression-data.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { normalizeTileSettingsInData } from '../data-layer/tile-settings.js';
+import { normalizeRelationSettingsInData } from '../data-layer/related-records.js';
 import { readV3Layers } from '../data-layer/read-v3-layers.js';
 import { stampFormEngineVersion } from '../forms/form-engine-stamp.js';
 import { assertFormPatternsCompile } from '../forms/form-pattern-check.js';
@@ -729,13 +734,74 @@ export function assertRenderSafeData(itemType: string, data: unknown): void {
     }
   }
   if (itemType === 'data_collection') {
-    // null means "no own-edit"; absent means the default. Anything
+    // null means "no own-edit"; absent means no limit. Anything
     // else must be a real duration, so a typo cannot silently turn
     // into a different window.
     const win = (data as { ownEditWindow?: unknown }).ownEditWindow;
     if (win !== undefined && win !== null && !isValidOwnEditWindow(win)) {
       throw new BadRequestException(
         'ownEditWindow must be an ISO 8601 duration such as P30D, between one second and ten years, or null.',
+      );
+    }
+    const dcd = data as {
+      mapId?: unknown;
+      targets?: unknown;
+      entry?: unknown;
+    };
+    if (
+      dcd.entry !== undefined &&
+      !(COLLECTION_ENTRIES as readonly unknown[]).includes(dcd.entry)
+    ) {
+      throw new BadRequestException(
+        "entry must be 'map', 'form' or 'auto'.",
+      );
+    }
+    if (dcd.targets !== undefined) {
+      const ok =
+        Array.isArray(dcd.targets) &&
+        dcd.targets.length <= 50 &&
+        dcd.targets.every((tg) => {
+          const o = tg as { dataLayerId?: unknown; layerKey?: unknown } | null;
+          return (
+            !!o &&
+            typeof o.dataLayerId === 'string' &&
+            o.dataLayerId.length > 0 &&
+            (o.layerKey === undefined || typeof o.layerKey === 'string')
+          );
+        });
+      if (!ok) {
+        throw new BadRequestException(
+          'targets must be a list of up to 50 { dataLayerId, layerKey? } entries.',
+        );
+      }
+    }
+    const acc = (data as { gpsAccuracy?: unknown }).gpsAccuracy;
+    if (acc !== undefined && acc !== null) {
+      const req =
+        acc && typeof acc === 'object'
+          ? (acc as { requiredM?: unknown }).requiredM
+          : undefined;
+      const ok =
+        !!acc &&
+        typeof acc === 'object' &&
+        !Array.isArray(acc) &&
+        (req === undefined || req === null || isValidRequiredAccuracy(req));
+      if (!ok) {
+        throw new BadRequestException(
+          `gpsAccuracy.requiredM must be a number from ${GPS_ACCURACY_MIN_M} to ${GPS_ACCURACY_MAX_M} metres, or null.`,
+        );
+      }
+    }
+    const hasMap = typeof dcd.mapId === 'string' && dcd.mapId.length > 0;
+    const hasTargets = Array.isArray(dcd.targets) && dcd.targets.length > 0;
+    if (!hasMap && !hasTargets) {
+      throw new BadRequestException(
+        'A data collection needs a map or at least one target layer.',
+      );
+    }
+    if (dcd.entry === 'map' && !hasMap) {
+      throw new BadRequestException(
+        "entry 'map' needs a map; pick a map or use entry 'form'.",
       );
     }
   }
@@ -1978,6 +2044,9 @@ export class ItemsService {
       // time where a bad value could only be ignored.
       if (input.type === 'data_layer') {
         resolvedData = normalizeTileSettingsInData(
+          resolvedData,
+        ) as Prisma.InputJsonValue;
+        resolvedData = normalizeRelationSettingsInData(
           resolvedData,
         ) as Prisma.InputJsonValue;
       }
@@ -3321,6 +3390,7 @@ export class ItemsService {
     if (item.type === 'data_layer' && nextData !== undefined) {
       assertCurrentDataLayerVersion(item.type, nextData);
       nextData = normalizeTileSettingsInData(nextData) as Prisma.InputJsonValue;
+      nextData = normalizeRelationSettingsInData(nextData) as Prisma.InputJsonValue;
     }
     if (opts.clientKeys && nextData !== undefined) {
       await assertKeysAttachable(
@@ -4196,7 +4266,12 @@ export class ItemsService {
     if (itemType === 'geocoding_service') {
       // Its search indexes sit on the shared observation table and
       // slow every write there. Nothing else drops them.
-      await dropGeocoderIndexes(this.prisma, itemId).catch(() => []);
+      // Run as system work: the indexes belong to the source layer, which
+      // may already be purged or belong to another org, and the index
+      // function refuses a layer the caller's org cannot be shown to own.
+      await runAsSystem('geocoder-index-teardown', () =>
+        dropGeocoderIndexes(this.prisma, itemId),
+      ).catch(() => []);
     }
     if (itemType === 'data_collection') {
       // #74: delete the offline basemap archives before the item row

@@ -9,6 +9,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
@@ -77,6 +79,8 @@ fun FormScreenContent(
   embedded: Boolean = false,
   /** Shown under the title, above the questions: where the record is (the Location bar). */
   locationBar: (@Composable () -> Unit)? = null,
+  /** The record's own photos, shown after the questions on the last page; null for none (an edit). */
+  attachments: FormAttachments? = null,
 ) {
   val pages = rememberShownPages(model, snapshot)
   val paged = pages.size > 1
@@ -128,8 +132,10 @@ fun FormScreenContent(
             modifier = Modifier.testTag("form.page.title"),
           )
           FormContent(pages[index].page.questions, snapshot, callbacks, blobs = blobs)
+          if (index == pages.size - 1 && attachments != null) AttachmentsSection(attachments, blobs, callbacks)
         } else {
           FormContent(model.questions, snapshot, callbacks, blobs = blobs)
+          if (attachments != null) AttachmentsSection(attachments, blobs, callbacks)
         }
       }
     }
@@ -143,30 +149,40 @@ fun FormScreenContent(
         )
       }
       val last = !paged || index == pages.size - 1
+      // One thumb-sized action row: Back (paged forms) beside a primary button that takes the rest of
+      // the width, Next or Submit. A third button here squeezed Next into a tall narrow pill.
       Row(
-        modifier = Modifier.fillMaxWidth().padding(24.dp),
+        modifier = Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 12.dp, bottom = if (showSaveDraft) 0.dp else 24.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
       ) {
         if (paged && index > 0) {
-          OutlinedButton(onClick = { pageKey = pages[index - 1].position }, modifier = Modifier.testTag("form.page.back")) {
-            Text(stringResource(R.string.form_back))
-          }
-        }
-        if (showSaveDraft) {
-          OutlinedButton(onClick = onSaveDraft, enabled = !busy && model != null, modifier = Modifier.testTag("form.save_draft")) {
-            Text(stringResource(R.string.form_save_draft))
-          }
+          OutlinedButton(
+            onClick = { pageKey = pages[index - 1].position },
+            modifier = Modifier.widthIn(min = 96.dp).heightIn(min = 56.dp).testTag("form.page.back"),
+          ) { Text(stringResource(R.string.form_back), maxLines = 1) }
         }
         if (last) {
-          Button(onClick = onSubmit, enabled = !busy && model != null, modifier = Modifier.testTag("form.submit")) {
-            Text(submitLabel ?: stringResource(R.string.form_submit))
-          }
+          Button(
+            onClick = onSubmit,
+            enabled = !busy && model != null,
+            modifier = Modifier.weight(1f).heightIn(min = 56.dp).testTag("form.submit"),
+          ) { Text(submitLabel ?: stringResource(R.string.form_submit), style = MaterialTheme.typography.titleMedium) }
         } else {
-          Button(onClick = { pageKey = pages[index + 1].position }, enabled = model != null, modifier = Modifier.testTag("form.page.next")) {
-            Text(stringResource(R.string.form_next))
-          }
+          Button(
+            onClick = { pageKey = pages[index + 1].position },
+            enabled = model != null,
+            modifier = Modifier.weight(1f).heightIn(min = 56.dp).testTag("form.page.next"),
+          ) { Text(stringResource(R.string.form_next), style = MaterialTheme.typography.titleMedium) }
         }
+      }
+      if (showSaveDraft) {
+        // The form saves itself as it goes, so saving a draft by hand is the quiet option under the main action.
+        TextButton(
+          onClick = onSaveDraft,
+          enabled = !busy && model != null,
+          modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 24.dp, end = 24.dp, bottom = 8.dp).testTag("form.save_draft"),
+        ) { Text(stringResource(R.string.form_save_draft)) }
       }
     }
   }

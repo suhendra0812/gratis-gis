@@ -42,6 +42,7 @@
 // - none:   B's admin gets an answer that holds none of A's data.
 // - skip:   classified but not probed over HTTP (reason given).
 
+import { orgBaseUrl } from '../../common/tenant-host.js';
 import type { OrgFixture } from './seed.js';
 
 export type RouteClass = 'org-private' | 'public-by-design' | 'operator-only' | 'no-tenant-data';
@@ -308,7 +309,7 @@ export const ROUTES: Record<string, RouteEntry> = {
   'POST /api/admin/import-ago/oauth/start': read({
     body: (victim) => ({
       connectionId: victim.jobs.agoConnection,
-      redirectUri: 'https://portal.example.test/admin/migrations/from-ago/callback',
+      redirectUri: `${orgBaseUrl(victim.slug)}/admin/migrations/from-ago/callback`,
     }),
     single: { check: 'skip', reason: 'single mode has no org boundary; rows have no owner' },
   }),
@@ -324,7 +325,8 @@ export const ROUTES: Record<string, RouteEntry> = {
   'POST /api/admin/export-ago/oauth/start': read({
     body: (victim) => ({
       connectionId: victim.jobs.agoConnection,
-      redirectUri: 'https://portal.example.test/admin/migrations/to-ago/callback',
+      // The sign-in must return to the address of the org it starts on.
+      redirectUri: `${orgBaseUrl(victim.slug)}/admin/migrations/to-ago/callback`,
       categories: ['files'],
       acknowledge: true,
     }),
@@ -774,9 +776,17 @@ export const ROUTES: Record<string, RouteEntry> = {
   }),
 
   // ---------------------------------------------------------------- v3 layers and features
+  'GET /api/items/:id/attachment-counts': read(),
   'GET /api/items/:id/layers/:layerId/aggregate': read({ query: { agg: '=count' } }),
   'GET /api/items/:id/layers/:layerId/attachments': read({
     ...NO_CONTROL('lists every attachment of a layer; covered by the per-feature list'),
+  }),
+  'GET /api/items/:id/layers/:layerId/attachments/zip': read({
+    ...NO_CONTROL('streams a zip of the stored attachment bytes, which are not in storage here'),
+  }),
+  'DELETE /api/items/:id/layers/:layerId/attachments': write({
+    body: () => ({ confirm: 'not-the-layer-name' }),
+    ...NO_CONTROL('refused unless attachments are off and the layer name is typed back'),
   }),
   'GET /api/items/:id/layers/:layerId/csv': read(),
   'GET /api/items/:id/layers/:layerId/delta': read(),
@@ -785,6 +795,7 @@ export const ROUTES: Record<string, RouteEntry> = {
   'GET /api/items/:id/layers/:layerId/features-page': read(),
   'GET /api/items/:id/layers/:layerId/features-search': read({ query: { q: '=open' } }),
   'GET /api/items/:id/layers/:layerId/features/:fid/attachments': read(),
+  'GET /api/items/:id/layers/:layerId/features/:fid/related': read(),
   'GET /api/items/:id/layers/:layerId/features/:fid/attachments/:attId/download': read({
     ...NO_CONTROL('the attachment bytes are not in storage here'),
   }),
@@ -805,6 +816,9 @@ export const ROUTES: Record<string, RouteEntry> = {
   'DELETE /api/items/:id/layers/:layerId/features/:fid': write(),
   'POST /api/items/:id/layers/:layerId/features/calculate-field': write({
     body: () => ({ expression: "'b'", outputName: 'status', outputType: 'string', scope: 'all' }),
+  }),
+  'POST /api/items/:id/layers/:layerId/features/rename-field': write({
+    body: () => ({ from: 'status', to: 'status_renamed' }),
   }),
   'POST /api/items/:id/layers/:layerId/features/:fid/attachments': write({
     body: (v) => ({
@@ -1028,6 +1042,13 @@ export const ROUTES: Record<string, RouteEntry> = {
   }),
 
   // ---------------------------------------------------------------- public, signed out
+  // Invitations: the lists and revokes are the caller's own org; sending
+  // needs working mail, and accepting is covered over HTTP in
+  // isolation.hosts.pg.spec.ts and in org-invite.service.spec.ts.
+  'GET /api/admin/org-invites': skip('org-private', 'answers only on an install serving many organizations (404 otherwise); the own-org-only list is checked in isolation.hosts.pg.spec.ts'),
+  'POST /api/admin/org-invites': skip('org-private', 'needs a mail server; see org-invite.service.spec.ts'),
+  'DELETE /api/admin/org-invites/:id': write({ params: { id: '=00000000-0000-4000-8000-000000000001' } }),
+  'POST /api/org-invites/accept': skip('no-tenant-data', 'answers only at the invited org address, one refusal for every bad case; see isolation.hosts.pg.spec.ts'),
   'POST /api/public/org-finder': skip('no-tenant-data', 'answers only on the shared address app.<base>, with one reply whether or not the email matches; see src/org-finder/org-finder.spec.ts'),
   'GET /api/public/landing': pubList(),
   'GET /api/public/catalog.json': pubList(),

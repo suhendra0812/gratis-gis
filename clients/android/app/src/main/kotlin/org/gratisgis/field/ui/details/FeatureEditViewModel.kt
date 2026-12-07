@@ -11,19 +11,31 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import org.gratisgis.field.FieldApplication
 import org.gratisgis.field.R
+import org.gratisgis.field.feature.camera.GalleryPhotoImporter
+import org.gratisgis.field.feature.camera.LAYER_ATTACHMENTS_KEY
+import org.gratisgis.field.feature.camera.PhotoSaver
 import org.gratisgis.field.feature.camera.PhotoTarget
+import org.gratisgis.field.feature.camera.UnreadablePhotoException
 import org.gratisgis.field.feature.forms.FieldEngineFormEngine
 import org.gratisgis.field.feature.forms.FormSession
 import org.gratisgis.field.feature.forms.FormSnapshot
 import org.gratisgis.field.feature.forms.SubmitOutcome
 import org.gratisgis.field.feature.forms.model.AnswerCodec
 import org.gratisgis.field.feature.forms.model.FormModel
+import org.gratisgis.field.feature.forms.ui.BlobInfo
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
 
 data class FeatureEditState(
   val layerLabel: String = "",
@@ -33,6 +45,14 @@ data class FeatureEditState(
   val message: String? = null,
   /** The form needs a newer engine than this build carries. */
   val drainOnly: Boolean = false,
+  /** Blob ids of photos added to this record itself (not to a question), held until Save. */
+  val attachments: List<String> = emptyList(),
+  /** False when the layer's schema turns attachments off: no photo may be added. */
+  val canAttach: Boolean = true,
+  /** How many photos and files the record already has on the server, when it could be asked; null when unknown (offline). */
+  val existingAttachments: Int? = null,
+  /** What the device holds for each photo the form shows, by blob id. */
+  val blobs: Map<String, BlobInfo> = emptyMap(),
 )
 
 /**
@@ -47,7 +67,18 @@ data class FeatureEditState(
  * released in the same step that queues the update; the drain sends them
  * ahead of the PATCH and adds them to the descriptors the record has.
  */
-class FeatureEditViewModel(application: Application, private val ref: FeatureRef) : AndroidViewModel(application) {
+class FeatureEditViewModel(
+  application: Application,
+  private val ref: FeatureRef,
+  /** What an earlier run of this edit left behind (see [persist]); null for a fresh edit. */
+  private val restored: String? = null,
+  /**
+   * Called with the edit in progress (answers, photos taken, record photos)
+   * as text whenever it changes, and with null when it ends. The screen
+   * keeps the text in saved state, so a killed process does not lose it.
+   */
+  private val persist: (String?) -> Unit = {},
+) : AndroidViewModel(application) {
 
   private val app get() = getApplication<Application>() as FieldApplication
   private val loader = FeatureLoader(app)
@@ -60,11 +91,24 @@ class FeatureEditViewModel(application: Application, private val ref: FeatureRef
   /** The descriptors each photo question already holds, which the form does not show. */
   private var existingPhotos: Map<String, List<JsonElement>> = emptyMap()
 
+  /** The answers as the form first showed them, to tell whether the person changed anything. */
+  private var baseline: JsonObject = JsonObject(emptyMap())
+
+  /** Which questions were visible when the form opened. */
+  private var statesAtOpen: Map<String, org.gratisgis.field.feature.forms.QuestionState> = emptyMap()
+
+  /**
+   * Set the moment the person acts, before the engine has answered, so a Back
+   * pressed right after typing still sees an edit in progress.
+   */
+  @Volatile private var touched = false
+
   private val _state = MutableStateFlow(FeatureEditState())
   val state: StateFlow<FeatureEditState> = _state
 
   @Volatile private var closed = false
   private var photoWatch: Job? = null
+  private var blobWatch: Job? = null
   private val answerLock = Mutex()
 
   init {
@@ -76,25 +120,47 @@ class FeatureEditViewModel(application: Application, private val ref: FeatureRef
       val feature = loader.load(ref) ?: error(app.getString(R.string.details_missing))
       loaded = feature
       val form = FormSchemas.forLayer(app, feature.layer)
-      _state.update { it.copy(layerLabel = feature.layer.label) }
+      _state.update { it.copy(layerLabel = feature.layer.label, canAttach = feature.layer.attachmentsEnabled) }
       if (form.tooNewMessage != null) {
         _state.update { it.copy(drainOnly = true, message = form.tooNewMessage) }
         return
       }
       val s = FormSession(form.schema, FieldEngineFormEngine(app.engine.await()))
       session = s
-      // A photo left over from an edit that was never saved is not this edit's.
-      app.blobStore.deleteHeldFormPhotos(
-        feature.account, ref.collectionId, ref.dataLayerId, ref.layerKey, ref.globalId,
-      )
+      val back = restored?.let { runCatching { Json.parseToJsonElement(it) as? JsonObject }.getOrNull() }
+      if (back == null) {
+        // A photo left over from an edit that was never saved is not this edit's.
+        app.blobStore.deleteHeldFormPhotos(
+          feature.account, ref.collectionId, ref.dataLayerId, ref.layerKey, ref.globalId,
+        )
+        app.blobStore.deleteHeldAttachments(
+          feature.account, ref.collectionId, ref.dataLayerId, ref.layerKey, ref.globalId,
+        )
+      }
       // The service's own columns (leading underscore) are not answers.
       original = JsonObject(feature.properties.filterKeys { !it.startsWith("_") })
       existingPhotos = s.photoIds.associateWith { (original[it] as? JsonArray)?.toList().orEmpty() }
-      val initial = JsonObject(original + existingPhotos.mapValues { (_, old) -> JsonArray(old) })
-      val snap = s.open(initial)
+      val initial = JsonObject(original.filterValues { it !is JsonNull } + existingPhotos.mapValues { (_, old) -> JsonArray(old) })
+      val first = s.open(initial)
+      baseline = first.response
+      statesAtOpen = first.states
+      val answers = back?.get("answers") as? JsonObject
+      val snap = if (answers != null) s.open(answers) else first
       _state.update { it.copy(model = s.model, snapshot = snap) }
-      for (q in s.photoIds) app.photoResults.set(q, emptyList())
-      photoWatch = viewModelScope.launch { app.photoResults.photos.collect { applyPhotos(s, it) } }
+      val heldPhotos = back?.get("photos") as? JsonObject
+      for (q in s.photoIds) app.photoResults.set(q, ids(heldPhotos?.get(q)))
+      app.photoResults.set(LAYER_ATTACHMENTS_KEY, ids(back?.get("attachments")))
+      photoWatch = viewModelScope.launch {
+        app.photoResults.photos.collect {
+          if (closed) return@collect
+          val mine = it[LAYER_ATTACHMENTS_KEY].orEmpty()
+          if (mine != _state.value.attachments) _state.update { st -> st.copy(attachments = mine) }
+          applyPhotos(s, it)
+          save()
+        }
+      }
+      watchBlobs(s)
+      countExisting(feature)
     } catch (t: Throwable) {
       _state.update { it.copy(message = t.message ?: t.toString()) }
     } finally {
@@ -102,16 +168,98 @@ class FeatureEditViewModel(application: Application, private val ref: FeatureRef
     }
   }
 
+  /** Keep [FeatureEditState.blobs] in step with the photos the answers and the record's own list name. */
+  @OptIn(ExperimentalCoroutinesApi::class)
+  private fun watchBlobs(s: FormSession) {
+    blobWatch = viewModelScope.launch {
+      _state
+        .map { st -> (s.photoIds.flatMap { AnswerCodec.toBlobIds(st.snapshot.response[it]) } + st.attachments).distinct().sorted() }
+        .distinctUntilChanged()
+        .flatMapLatest { ids -> app.blobStore.observe(ids) }
+        .collect { rows ->
+          _state.update { st ->
+            st.copy(blobs = rows.associate { it.id to BlobInfo(it.fileName, it.mimeType, it.sizeBytes, it.filePath) })
+          }
+        }
+    }
+  }
+
+  /** Best effort: the form says how many attachments the record already has, so it does not read as empty. */
+  private fun countExisting(feature: LoadedFeature) {
+    // A feature that is not on the server yet has none there; offline there is nobody to ask.
+    if (feature.observationId == null || !app.connectivity.online.value) return
+    val client = app.portal ?: return
+    viewModelScope.launch {
+      val n = runCatching { client.countAttachments(ref.dataLayerId, ref.layerKey, ref.globalId) }.getOrNull()
+      if (n != null && !closed) _state.update { it.copy(existingAttachments = n) }
+    }
+  }
+
+  private fun clearHolder() {
+    session?.photoIds?.forEach { app.photoResults.clear(it) }
+    app.photoResults.clear(LAYER_ATTACHMENTS_KEY)
+  }
+
   fun setAnswer(id: String, value: JsonElement?, raw: String?) {
     val s = session ?: return
     if (closed) return
+    touched = true
     viewModelScope.launch {
       try {
         answerLock.withLock {
           if (closed) return@withLock
           val next = s.set(_state.value.snapshot, id, value, raw)
           _state.update { it.copy(snapshot = next, message = null) }
+          save()
         }
+      } catch (t: Throwable) {
+        _state.update { it.copy(message = t.message ?: t.toString()) }
+      }
+    }
+  }
+
+  private fun ids(el: JsonElement?): List<String> =
+    (el as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content }.orEmpty()
+
+  /** True when the person has changed an answer or added a photo since the form opened. */
+  fun isDirty(): Boolean = !closed && (
+    touched ||
+      _state.value.snapshot.response != baseline ||
+      _state.value.attachments.isNotEmpty() ||
+      session?.photoIds.orEmpty().any { app.photoResults.photos.value[it].orEmpty().isNotEmpty() }
+    )
+
+  /** Saving or leaving is under way: Back must not start a second way out. */
+  val isBusy: Boolean get() = _state.value.busy
+
+  /** Hand the edit in progress to [persist], or clear it when nothing has changed. */
+  private fun save() {
+    val s = session ?: return
+    if (closed) return
+    if (!isDirty()) {
+      persist(null)
+      return
+    }
+    val photos = app.photoResults.photos.value
+    val out = buildJsonObject {
+      put("answers", _state.value.snapshot.response)
+      put("photos", buildJsonObject { for (q in s.photoIds) photos[q]?.let { l -> put(q, JsonArray(l.map { JsonPrimitive(it) })) } })
+      put("attachments", JsonArray(_state.value.attachments.map { JsonPrimitive(it) }))
+    }
+    persist(out.toString())
+  }
+
+  /** A picture chosen from the gallery for a photo question: shrunk and stored like a camera photo. */
+  fun addGalleryPhoto(questionKey: String, uri: android.net.Uri) {
+    val feature = loaded ?: return
+    touched = true
+    viewModelScope.launch {
+      try {
+        val row = GalleryPhotoImporter(PhotoSaver(app.blobStore))
+          .import(app.contentResolver, photoTarget(questionKey), feature.account, uri)
+        app.photoResults.add(questionKey, row.id)
+      } catch (_: UnreadablePhotoException) {
+        _state.update { it.copy(message = app.getString(org.gratisgis.field.feature.forms.R.string.form_photo_unreadable)) }
       } catch (t: Throwable) {
         _state.update { it.copy(message = t.message ?: t.toString()) }
       }
@@ -142,6 +290,7 @@ class FeatureEditViewModel(application: Application, private val ref: FeatureRef
 
   /** The form's own remove button: the photo goes from the answer and from the device. */
   fun removePhoto(questionKey: String, blobId: String) {
+    touched = true
     app.photoResults.remove(questionKey, blobId)
     viewModelScope.launch { runCatching { app.blobStore.delete(blobId) } }
   }
@@ -150,14 +299,17 @@ class FeatureEditViewModel(application: Application, private val ref: FeatureRef
   fun leave(onDone: () -> Unit) {
     viewModelScope.launch {
       closed = true
+      persist(null)
       photoWatch?.cancel()
+      blobWatch?.cancel()
       val feature = loaded
       if (feature != null) {
         runCatching {
           app.blobStore.deleteHeldFormPhotos(feature.account, ref.collectionId, ref.dataLayerId, ref.layerKey, ref.globalId)
+          app.blobStore.deleteHeldAttachments(feature.account, ref.collectionId, ref.dataLayerId, ref.layerKey, ref.globalId)
         }
       }
-      session?.photoIds?.forEach { app.photoResults.clear(it) }
+      clearHolder()
       onDone()
     }
   }
@@ -171,8 +323,14 @@ class FeatureEditViewModel(application: Application, private val ref: FeatureRef
         when (val out = s.submit(answerLock.withLock { _state.value.snapshot })) {
           is SubmitOutcome.Invalid -> _state.update { it.copy(snapshot = out.snapshot) }
           is SubmitOutcome.Valid -> {
-            val changed = JsonObject(out.properties.filter { (k, v) -> !k.startsWith("_") && original[k] != v })
-            if (changed.isEmpty() && out.blobs.isEmpty()) {
+            val changed = EditDiff.changed(
+              original,
+              out.properties,
+              isAnswer = EditDiff.nullable({ s.model.find(it) != null }, statesAtOpen),
+              isFiles = { it in s.blobIds },
+            )
+            val addedAttachments = _state.value.attachments.isNotEmpty()
+            if (changed.isEmpty() && out.blobs.isEmpty() && !addedAttachments) {
               _state.update { it.copy(message = app.getString(R.string.edit_no_changes)) }
               return@launch
             }
@@ -180,10 +338,13 @@ class FeatureEditViewModel(application: Application, private val ref: FeatureRef
             // before it, never after, or a drain between the two would send
             // the update without them.
             app.blobStore.release(feature.account, ref.collectionId, ref.dataLayerId, ref.layerKey, ref.globalId)
-            loader.queueUpdate(ref, feature, changed, geometry = null)
+            // Photos alone change no property: they go up as attachments, with no update to queue.
+            if (changed.isNotEmpty() || out.blobs.isNotEmpty()) loader.queueUpdate(ref, feature, changed, geometry = null)
             closed = true
+            persist(null)
             photoWatch?.cancel()
-            for (q in s.photoIds) app.photoResults.clear(q)
+            blobWatch?.cancel()
+            clearHolder()
             onDone()
           }
         }
@@ -196,7 +357,7 @@ class FeatureEditViewModel(application: Application, private val ref: FeatureRef
   }
 
   override fun onCleared() {
-    session?.photoIds?.forEach { app.photoResults.clear(it) }
+    clearHolder()
     super.onCleared()
   }
 }

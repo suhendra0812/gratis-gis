@@ -61,10 +61,60 @@ class MapController {
   /** (dataLayerId, layerKey) of layers whose source must be re-read from Room. */
   internal val refreshRequests: SharedFlow<Pair<String, String>> get() = refreshes
 
+  /**
+   * True while a crosshair is up for placing: a tap on the map then moves the map so the tapped spot
+   * sits under the crosshair (instead of opening the feature under the finger). Set by the capture screens.
+   */
+  var tapToPlace: Boolean = false
+
+  /** Moves the map so [position] is under the crosshair. Main thread only. */
+  internal fun panTo(position: LatLng) {
+    map?.animateCamera(org.maplibre.android.camera.CameraUpdateFactory.newLatLng(position))
+  }
+
+  /** Whether the pin snaps to what is drawn (the "Snap to features" preference). */
+  var snapEnabled: Boolean = true
+    set(value) {
+      field = value
+      _snap.value = if (value) snapNow(_center.value) else null
+    }
+
+  private val _snap = MutableStateFlow<Snapping.Hit?>(null)
+
+  /** Where the pin in the middle of the map would snap right now, or null; follows the camera. */
+  val snap: StateFlow<Snapping.Hit?> get() = _snap
+
+  /** [position], moved onto the nearest drawn vertex or edge when snapping is on and one is close. */
+  fun snapped(position: LatLon?): LatLon? {
+    if (position == null || !snapEnabled) return position
+    return snapNow(position)?.position ?: position
+  }
+
   internal fun cameraMoved(center: LatLon?, bearing: Double, zoom: Double) {
     _center.value = center
     _bearing.value = bearing
     _zoom.value = zoom
+    _snap.value = if (snapEnabled) snapNow(center) else null
+  }
+
+  /** What [position] snaps to among the visible layers' rendered features. Main thread only. */
+  private fun snapNow(position: LatLon?): Snapping.Hit? {
+    val m = map ?: return null
+    if (position == null) return null
+    val density = view?.resources?.displayMetrics?.density ?: return null
+    return runCatching {
+      val radius = Snapping.RADIUS_DP * density
+      val at = m.projection.toScreenLocation(LatLng(position.lat, position.lon))
+      val ids = layers.filter { it.id in visible }.flatMap { it.styleLayerIds }.toTypedArray()
+      if (ids.isEmpty()) return null
+      val rect = RectF(at.x - radius, at.y - radius, at.x + radius, at.y + radius)
+      val shapes = m.queryRenderedFeatures(rect, *ids).mapNotNull { Snapping.shapeOf(it.toJson()) }
+      Snapping.nearest(
+        at.x, at.y, shapes, radius,
+        project = { p -> m.projection.toScreenLocation(LatLng(p.lat, p.lon)).let { it.x to it.y } },
+        unproject = { x, y -> m.projection.fromScreenLocation(PointF(x, y)).let { LatLon(it.latitude, it.longitude) } },
+      )
+    }.getOrNull()
   }
 
   /**
@@ -113,12 +163,45 @@ class MapController {
   }
 
   fun zoomOut() {
-    map?.animateCamera(org.maplibre.android.camera.CameraUpdateFactory.zoomOut())
+    ifMain { map?.animateCamera(org.maplibre.android.camera.CameraUpdateFactory.zoomOut()) }
   }
 
   fun resetNorth() {
     map?.animateCamera(org.maplibre.android.camera.CameraUpdateFactory.bearingTo(0.0))
   }
+
+  /**
+   * Frame [box] (`[west, south, east, north]`) with room round it. A box with no span, one
+   * point, centres on it at a working zoom instead.
+   */
+  fun fitBounds(box: List<Double>) {
+    if (box.size != 4) return
+    ifMain {
+      val m = map ?: return@ifMain
+      val spanned = (box[2] - box[0]) > 1e-4 || (box[3] - box[1]) > 1e-4
+      if (!spanned) {
+        m.animateCamera(
+          org.maplibre.android.camera.CameraUpdateFactory.newLatLngZoom(
+            LatLng((box[1] + box[3]) / 2, (box[0] + box[2]) / 2),
+            17.0,
+          ),
+        )
+        return@ifMain
+      }
+      val bounds = org.maplibre.android.geometry.LatLngBounds.Builder()
+        .include(LatLng(box[1], box[0]))
+        .include(LatLng(box[3], box[2]))
+        .build()
+      m.animateCamera(org.maplibre.android.camera.CameraUpdateFactory.newLatLngBounds(bounds, 96, 160, 96, 160))
+    }
+  }
+
+  /**
+   * The zoom to move to when showing a place: at least [atLeast], otherwise where the map is, but
+   * never past [FOCUS_MAX_ZOOM], so going to a place or a feature does not stay at a zoom too tight
+   * to be of any use.
+   */
+  fun focusZoom(atLeast: Double): Double = focusZoom(zoom.value, atLeast)
 
   /** Move the camera over [position], keeping the zoom unless [zoom] is given. */
   fun centerOn(position: LatLon, zoom: Double? = null) {
@@ -139,7 +222,8 @@ class MapController {
     val rect = RectF(screen.x - radiusPx, screen.y - radiusPx, screen.x + radiusPx, screen.y + radiusPx)
     for (spec in layers) {
       if (spec.id !in visible) continue
-      val hit = m.queryRenderedFeatures(rect, *spec.hitLayerIds.toTypedArray()).firstOrNull() ?: continue
+      val hitIds = if (vectorTiles[spec.id] != null) spec.tiledStyleLayerIds else spec.hitLayerIds
+      val hit = m.queryRenderedFeatures(rect, *hitIds.toTypedArray()).firstOrNull() ?: continue
       val gid = runCatching { hit.getStringProperty("_global_id") }.getOrNull() ?: hit.id() ?: continue
       return IdentifiedFeature(spec.dataLayerId, spec.layerKey, gid, spec.paint.swatchColor(spec.kind))
     }
@@ -153,7 +237,8 @@ class MapController {
     val m = map ?: return 0
     val spec = layers.firstOrNull { it.id == specId } ?: return 0
     val rect = RectF(0f, 0f, (view?.width ?: 0).toFloat(), (view?.height ?: 0).toFloat())
-    return m.queryRenderedFeatures(rect, *spec.styleLayerIds.toTypedArray()).size
+    val ids = if (vectorTiles[spec.id] != null) spec.tiledStyleLayerIds else spec.styleLayerIds
+    return m.queryRenderedFeatures(rect, *ids.toTypedArray()).size
   }
 
   /** Where [position] is on screen, in pixels of the map view (for tests). */
@@ -185,6 +270,15 @@ class MapController {
     const val EMPTY = """{"type":"FeatureCollection","features":[]}"""
     const val SKETCH_SOURCE = "gg-sketch"
     const val DEVICE_SOURCE = "gg-device"
+
+    /** The furthest the map zooms in (about 15 cm a pixel). */
+    const val MAX_ZOOM = 20.0
+
+    /** Going to a place or a feature does not stay zoomed in further than this. */
+    const val FOCUS_MAX_ZOOM = 19.0
+
+    /** [current] pulled into the range [atLeast] to [FOCUS_MAX_ZOOM]. */
+    fun focusZoom(current: Double, atLeast: Double): Double = current.coerceIn(atLeast, FOCUS_MAX_ZOOM)
   }
 }
 

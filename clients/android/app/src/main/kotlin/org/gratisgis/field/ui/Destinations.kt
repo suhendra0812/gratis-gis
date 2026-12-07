@@ -18,7 +18,23 @@ data object Main : NavKey
 
 /** 1c-ish: one collection's page (download, open on the map, drafts). The form is not a destination: it opens over the map. */
 @Serializable
-data class CollectionDestination(val collectionId: String) : NavKey
+data class CollectionDestination(val collectionId: String, val showDrafts: Boolean = false) : NavKey
+
+/**
+ * A form-first collection's form, full screen with no map: a new record on a table, or a draft of one
+ * ([draftId]) being resumed. Submitting queues the record like any other; backing out keeps it as a draft.
+ */
+@Serializable
+data class FormEntryDestination(
+  val collectionId: String,
+  val dataLayerId: String,
+  val layerKey: String,
+  val draftId: String? = null,
+  /** A related record added from its parent's details: the parent's global id, which the record's key column is set to. */
+  val parentId: String? = null,
+  /** The parent's title, for the "For …" banner over the form. */
+  val parentTitle: String? = null,
+) : NavKey
 
 /**
  * 1j: the camera, for one form question of one feature. Built by A1.
@@ -69,3 +85,16 @@ data object OutboxDestination : NavKey
  * arrow (and the system Back) return to the list.
  */
 enum class HomeSurface { Collections, Map }
+
+/** A form-only collection's list of what this phone submitted in the last two weeks, newest first, grouped by day. */
+@Serializable
+data class SubmissionsDestination(val collectionId: String) : NavKey
+
+/** One submitted record of a form-only collection, opened to view (or edit, within the collection's rules). */
+@Serializable
+data class SubmissionDestination(
+  val collectionId: String,
+  val dataLayerId: String,
+  val layerKey: String,
+  val globalId: String,
+) : NavKey

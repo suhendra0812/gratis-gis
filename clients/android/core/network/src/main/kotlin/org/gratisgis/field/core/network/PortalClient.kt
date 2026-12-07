@@ -8,7 +8,9 @@ import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.HttpResponseValidator
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.HttpTimeoutConfig
+import io.ktor.client.plugins.api.createClientPlugin
 import io.ktor.client.plugins.auth.Auth
+import io.ktor.client.plugins.auth.AuthCircuitBreaker
 import io.ktor.client.plugins.auth.providers.BearerTokens
 import io.ktor.client.plugins.auth.providers.bearer
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
@@ -65,13 +67,22 @@ class PortalClient(
       requestTimeoutMillis = 60_000
       socketTimeoutMillis = 60_000
     }
+    // Auth also answers a 401 challenge by adding the token and retrying, whatever the host. A request to
+    // anything but the API (a presigned storage URL) is marked so Auth leaves it alone, challenge or not.
+    install(
+      createClientPlugin("ApiHostOnly") {
+        onRequest { request, _ ->
+          if (!isApiUrl(apiBaseUrl, request.url.build())) request.attributes.put(AuthCircuitBreaker, Unit)
+        }
+      },
+    )
     install(Auth) {
       bearer {
         loadTokens { tokens.accessToken()?.let { BearerTokens(it, "") } }
         refreshTokens { tokens.refreshAccessToken()?.let { BearerTokens(it, "") } }
         // Presigned PUTs to the storage host must not carry the
         // header (it invalidates the signature); only the api host
-        // gets it.
+        // gets it, up front or after a 401 (see ApiHostOnly above).
         sendWithoutRequest { request -> isApiUrl(apiBaseUrl, request.url.build()) }
       }
     }
@@ -90,16 +101,40 @@ class PortalClient(
     }
   }
 
-  /** `GET /api/items?type=data_collection&full=1`. */
+  /**
+   * `GET /api/items?type=data_collection&full=1`. A collection with neither a
+   * `mapId` nor `targets` has nothing to open and is left out; a form-first
+   * collection (no map, a list of targets) is kept.
+   */
   suspend fun listCollections(limit: Int = 200): List<ItemSummary> =
     http.get("items") {
       parameter("type", "data_collection")
+      parameter("full", "1")
+      parameter("limit", limit)
+    }.body<List<ItemSummary>>().filter { it.isUsable() }
+
+  /** `GET /api/items?type=basemap&full=1`: the org's basemap library, for the map's picker. */
+  suspend fun listBasemaps(limit: Int = 200): List<ItemSummary> =
+    http.get("items") {
+      parameter("type", "basemap")
       parameter("full", "1")
       parameter("limit", limit)
     }.body()
 
   /** `GET /api/items/{id}`. */
   suspend fun getItem(id: String): ItemSummary = http.get("items/$id").body()
+
+  /**
+   * `GET /api/items/{id}/layers/{layerKey}/tilejson.json`: the `bounds` it carries, `[west, south, east, north]`,
+   * for a layer whose item records no extent of its own. Null when the portal leaves bounds out (a viewer
+   * narrowed to part of the layer) or the layer is empty.
+   */
+  suspend fun getLayerBounds(dataLayerId: String, layerKey: String): List<Double>? {
+    val doc: JsonObject = http.get("items/$dataLayerId/layers/${layerKey.encodeURLPathPart()}/tilejson.json").body()
+    val box = (doc["bounds"] as? kotlinx.serialization.json.JsonArray)
+      ?.mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.content?.toDoubleOrNull() }
+    return box?.takeIf { it.size == 4 }
+  }
 
   /** `GET /api/items/{id}/offline-areas`. */
   suspend fun listOfflineAreas(itemId: String): OfflineAreasResponse =
@@ -209,6 +244,19 @@ class PortalClient(
       parameter("entity", entity)
     }.bodyAsText()
 
+  /**
+   * `GET .../features/{globalId}/related`: per related table of the feature, its count under the caller's
+   * own scope, the newest few records and whether the caller may add one. For a collection that is not
+   * downloaded; a downloaded one lists its related records from Room.
+   */
+  suspend fun getRelated(dataLayerId: String, layerKey: String, globalId: String, latest: Int, dataCollectionId: String? = null): JsonObject {
+    val text = http.get("items/$dataLayerId/layers/${layerKey.encodeURLPathPart()}/features/$globalId/related") {
+      if (dataCollectionId != null) headers.append("x-data-collection-id", dataCollectionId)
+      parameter("latest", latest)
+    }.bodyAsText()
+    return json.parseToJsonElement(text) as? JsonObject ?: JsonObject(emptyMap())
+  }
+
   /** `POST /api/items/{id}/layers/{key}/features`. Throws PortalError on refusal. */
   suspend fun insertFeatures(dataLayerId: String, layerKey: String, body: InsertFeaturesRequest, dataCollectionId: String? = null): InsertFeaturesResponse =
     http.post("items/$dataLayerId/layers/${layerKey.encodeURLPathPart()}/features") {
@@ -253,7 +301,9 @@ class PortalClient(
   }
 
   /** `DELETE .../features/{globalId}`, with the same optional guard
-   *  and optional `checkOnly` dry run. */
+   *  and optional `checkOnly` dry run. `deleteRelated` says the person
+   *  confirmed that the feature's related records go with it; without
+   *  it a delete that would take any answers 409 RELATED_RECORDS_EXIST. */
   suspend fun deleteFeature(
     dataLayerId: String,
     layerKey: String,
@@ -261,15 +311,17 @@ class PortalClient(
     baseObservationId: String? = null,
     checkOnly: Boolean = false,
     dataCollectionId: String? = null,
+    deleteRelated: Boolean = false,
   ) {
     http.delete("items/$dataLayerId/layers/${layerKey.encodeURLPathPart()}/features/$globalId") {
       if (dataCollectionId != null) headers.append("x-data-collection-id", dataCollectionId)
-      if (baseObservationId != null || checkOnly) {
+      if (baseObservationId != null || checkOnly || deleteRelated) {
         contentType(ContentType.Application.Json)
         setBody(
           buildJsonObject {
             if (baseObservationId != null) put("baseObservationId", baseObservationId)
             if (checkOnly) put("checkOnly", true)
+            if (deleteRelated) put("deleteRelated", true)
           },
         )
       }
@@ -292,8 +344,8 @@ class PortalClient(
    *
    * The URL is signed (SigV4), so an Authorization header would break
    * it, and the portal's token must not go to the storage host anyway.
-   * The client only sends the bearer token to the API host
-   * (`sendWithoutRequest` above) and this URL is not under it; the
+   * The client sends the bearer token only to the API host, and a 401
+   * from this URL does not change that (`ApiHostOnly` above); the
    * Content-Type must be the one that was presigned.
    */
   suspend fun putPresigned(uploadUrl: String, bytes: ByteArray, contentType: String) {
@@ -320,6 +372,38 @@ class PortalClient(
       contentType(ContentType.Application.Json)
       setBody(body)
     }
+  }
+
+  /**
+   * `GET .../features/{globalId}/attachments`: how many attachments the
+   * feature already has on the server. Throws on refusal; callers treat
+   * the count as a nicety and carry on without it.
+   */
+  suspend fun countAttachments(dataLayerId: String, layerKey: String, globalId: String): Int =
+    (Json.parseToJsonElement(
+      http.get("items/$dataLayerId/layers/${layerKey.encodeURLPathPart()}/features/$globalId/attachments").bodyAsText(),
+    ) as? kotlinx.serialization.json.JsonArray)?.size ?: 0
+
+  /**
+   * `GET .../features/{globalId}/attachments`: the attachments the
+   * feature has on the server, oldest first. Throws on refusal.
+   */
+  suspend fun listAttachments(dataLayerId: String, layerKey: String, globalId: String): List<AttachmentSummary> =
+    http.get("items/$dataLayerId/layers/${layerKey.encodeURLPathPart()}/features/$globalId/attachments").body()
+
+  /**
+   * The bytes at [url]: an attachment's or a form photo's `storageUrl` / `url`, which are the portal's own
+   * addresses (the token goes with them; it never goes to another host, see `ApiHostOnly`). Refuses to read
+   * more than [maxBytes], so a huge file cannot fill memory. Throws [PortalError] on refusal.
+   */
+  suspend fun getBytes(url: String, maxBytes: Long = 30L * 1024 * 1024): ByteArray {
+    val target = portalUrl(apiBaseUrl, url) ?: throw PortalError.Validation(400, "Not an address on this portal.")
+    val response = http.get(target)
+    val declared = response.headers[HttpHeaders.ContentLength]?.toLongOrNull()
+    if (declared != null && declared > maxBytes) throw PortalError.Validation(413, "The file is larger than $maxBytes bytes.")
+    val bytes: ByteArray = response.body()
+    if (bytes.size > maxBytes) throw PortalError.Validation(413, "The file is larger than $maxBytes bytes.")
+    return bytes
   }
 
   /**
@@ -359,6 +443,32 @@ class PortalClient(
       val basePath = base.encodedPath.trimEnd('/')
       val path = url.encodedPath
       return path == basePath || path.startsWith("$basePath/")
+    }
+
+    /**
+     * The API address for a portal URL kept in a record. The web app's own paths (`/api/portal/<rest>`, which the
+     * web server forwards to the API as `<apiBaseUrl>/<rest>` but only for a browser session, never a bearer
+     * token) become `<apiBaseUrl>/<rest>`; an address already on the API host stays as it is. Anything else,
+     * another host included, is null: the token goes only to the portal's API.
+     */
+    fun portalUrl(apiBaseUrl: String, url: String): String? {
+      val api = apiBaseUrl.trimEnd('/')
+      val base = runCatching { io.ktor.http.Url(api) }.getOrNull() ?: return null
+      val origin = "${base.protocol.name}://${base.host}:${base.port}"
+      val web = "/api/portal/"
+      val absolute = url.startsWith("http://") || url.startsWith("https://")
+      val path: String
+      if (absolute) {
+        val u = runCatching { io.ktor.http.Url(url) }.getOrNull() ?: return null
+        if (u.protocol != base.protocol || u.host != base.host || u.port != base.port) return null
+        path = u.encodedPathAndQuery
+      } else {
+        if (!url.startsWith("/")) return null
+        path = url
+      }
+      if (path.startsWith(web)) return "$api/${path.removePrefix(web)}"
+      val resolved = "$origin$path"
+      return if (isApiUrl(apiBaseUrl, io.ktor.http.Url(resolved))) resolved else null
     }
 
     val defaultJson: Json = Json {

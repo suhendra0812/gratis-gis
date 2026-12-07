@@ -38,6 +38,7 @@ import org.gratisgis.field.feature.camera.PhotoTarget
 import org.gratisgis.field.feature.capture.FieldEnginePlacement
 import org.gratisgis.field.feature.capture.GeometryEditOverlay
 import org.gratisgis.field.feature.capture.GeometryEditViewModel
+import org.gratisgis.field.feature.capture.NavigateOverlay
 import org.gratisgis.field.feature.capture.VertexEdit
 import org.gratisgis.field.feature.forms.R as FormsR
 import org.gratisgis.field.feature.forms.ui.FormCallbacks
@@ -59,6 +60,10 @@ fun FeatureHost(
   onTakePhoto: (PhotoTarget) -> Unit,
   modifier: Modifier = Modifier,
   onPanelHeightChange: (androidx.compose.ui.unit.Dp) -> Unit = {},
+  /** Open the form for a new related record of [ref]'s feature (a table's form is a screen of its own). */
+  onAddRelated: (org.gratisgis.field.ui.FormEntryDestination) -> Unit = {},
+  /** Place a new related point on the map with its form open, as a feature placed with + is. */
+  onPlaceRelated: (org.gratisgis.field.ui.capture.PendingPlacement) -> Unit = {},
 ) {
   val app = LocalContext.current.applicationContext as FieldApplication
   val refreshMap = { controller.refreshLayer(ref.dataLayerId, ref.layerKey) }
@@ -70,7 +75,9 @@ fun FeatureHost(
           factory = viewModelFactory { initializer { FeatureDetailsViewModel(app, ref) } },
         )
         val st by vm.state.collectAsStateWithLifecycle()
-        BackHandler { onChange(null) }
+        // A related record opened from its parent goes back to the parent's details.
+        val parent = remember(ref.openId) { ref.parentRef() }
+        BackHandler { onChange(parent) }
         // The tapped feature is picked out on the map while its sheet is open.
         LaunchedEffect(st.loading) {
           val shape = VertexEdit.of(vm.geometry)
@@ -82,22 +89,75 @@ fun FeatureHost(
           swatch = ref.swatch,
           onEdit = { onChange(ref.inMode(FeatureMode.Edit)) },
           onMove = { onChange(ref.inMode(FeatureMode.Move)) },
+          onNavigate = { onChange(ref.inMode(FeatureMode.Navigate)) },
           onClose = { onChange(null) },
           onDeleted = {
             refreshMap()
-            onChange(null)
+            onChange(parent)
           },
-          modifier = Modifier.align(Alignment.BottomCenter),
+          onBackToParent = parent?.let { p -> { onChange(p) } },
+          onCoveredHeightChange = onPanelHeightChange,
+          onOpenRelated = { link, row ->
+            onChange(
+              FeatureRef(
+                collectionId = ref.collectionId,
+                dataLayerId = link.dataLayerId,
+                layerKey = link.childLayerKey,
+                globalId = row.globalId,
+                parent = ref.toJson(),
+              ),
+            )
+          },
+          onAddRelated = { link ->
+            if (!link.isTable) {
+              val placed = RelatedPlacement.point(app, ref, link, vm.geometry, st.title)
+              if (placed != null) onPlaceRelated(placed)
+              else android.widget.Toast.makeText(app, app.getString(R.string.related_need_place), android.widget.Toast.LENGTH_LONG).show()
+            } else {
+              onAddRelated(
+                org.gratisgis.field.ui.FormEntryDestination(
+                  collectionId = ref.collectionId,
+                  dataLayerId = link.dataLayerId,
+                  layerKey = link.childLayerKey,
+                  parentId = ref.globalId,
+                  parentTitle = st.title,
+                ),
+              )
+            }
+          },
         )
       }
 
       FeatureMode.Edit -> {
+        // The edit in progress, kept in saved state so a killed process does not lose it.
+        var heldEdit by androidx.compose.runtime.saveable.rememberSaveable(ref.openId) { mutableStateOf<String?>(null) }
         val vm: FeatureEditViewModel = viewModel(
           key = "feature-edit:${ref.openId}",
-          factory = viewModelFactory { initializer { FeatureEditViewModel(app, ref) } },
+          factory = viewModelFactory { initializer { FeatureEditViewModel(app, ref, heldEdit) { heldEdit = it } } },
         )
         val st by vm.state.collectAsStateWithLifecycle()
-        val back = { vm.leave { onChange(ref.inMode(FeatureMode.Details)) } }
+        var askDiscard by remember { mutableStateOf(false) }
+        val leaveNow = { vm.leave { onChange(ref.inMode(FeatureMode.Details)) } }
+        // Back never throws away work without asking.
+        // While a save is under way Back does nothing: a second way out would delete the photos being sent.
+        val back = { if (vm.isBusy) Unit else if (vm.isDirty()) askDiscard = true else leaveNow() }
+        if (askDiscard) {
+          org.gratisgis.field.ui.DiscardEditDialog(
+            onConfirm = {
+              askDiscard = false
+              leaveNow()
+            },
+            onCancel = { askDiscard = false },
+          )
+        }
+        var galleryFor by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
+        val gallery = androidx.activity.compose.rememberLauncherForActivityResult(
+          androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia(),
+        ) { uri ->
+          val key = galleryFor
+          galleryFor = null
+          if (uri != null && key != null) vm.addGalleryPhoto(key, uri)
+        }
         BackHandler { back() }
         Surface(
           Modifier
@@ -119,6 +179,14 @@ fun FeatureHost(
             callbacks = FormCallbacks(
               onAnswer = vm::setAnswer,
               onTakePhoto = { question -> onTakePhoto(vm.photoTarget(question)) },
+              onPickPhoto = { question ->
+                galleryFor = question
+                gallery.launch(
+                  androidx.activity.result.PickVisualMediaRequest(
+                    androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly,
+                  ),
+                )
+              },
               onRemovePhoto = vm::removePhoto,
               // Editing cannot capture these yet: the answer stays as it is.
               filesWebOnly = true,
@@ -136,8 +204,32 @@ fun FeatureHost(
             },
             showSaveDraft = false,
             submitLabel = stringResource(FormsR.string.form_save_changes),
+            blobs = st.blobs,
+            attachments = org.gratisgis.field.feature.forms.ui.FormAttachments(st.attachments, st.canAttach, st.existingAttachments),
           )
           }
+        }
+      }
+
+      FeatureMode.Navigate -> {
+        val loader = remember { FeatureLoader(app) }
+        val feature by produceState<LoadedFeature?>(null, ref.openId) { value = loader.load(ref) }
+        val loaded = feature
+        // Back goes to the details, as from the other modes; the feature stays picked out.
+        BackHandler { onChange(ref.inMode(FeatureMode.Details)) }
+        LaunchedEffect(loaded) {
+          val shape = VertexEdit.of(loaded?.geometry)
+          if (shape != null) controller.setSketch(org.gratisgis.field.feature.map.MapSketch.editing(shape.kind, shape.vertices, null))
+        }
+        DisposableEffect(ref.openId) { onDispose { controller.clearSketch() } }
+        if (loaded != null) {
+          NavigateOverlay(
+            location = app.locationSource,
+            geometry = loaded.geometry,
+            title = loaded.layer.label,
+            onClose = { onChange(null) },
+            modifier = Modifier.align(Alignment.TopCenter).padding(top = headerBottom() + 48.dp),
+          )
         }
       }
 
@@ -158,7 +250,7 @@ fun FeatureHost(
             val edit = VertexEdit.of(loaded.geometry)
             // A rotation loads the feature again; a move already in progress is kept.
             if (vm.state.value.edit == null) vm.start(edit)
-            edit?.vertices?.firstOrNull()?.let { controller.centerOn(LatLon(it.lat, it.lon), zoom = maxOf(controller.zoom.value, 17.0)) }
+            edit?.vertices?.firstOrNull()?.let { controller.centerOn(LatLon(it.lat, it.lon), zoom = controller.focusZoom(17.0)) }
           }
         }
         val back = {

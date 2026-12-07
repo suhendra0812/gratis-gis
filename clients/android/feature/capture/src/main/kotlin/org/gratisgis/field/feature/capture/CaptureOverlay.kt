@@ -39,6 +39,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -135,6 +136,44 @@ fun CaptureOverlay(
   }
 
   LaunchedEffect(viewModel) { viewModel.placed.collect { onPlacedNow(it) } }
+
+  // A line or polygon left unfinished by a closed or killed app: carry on or let it go.
+  val resumable by viewModel.resumable.collectAsStateWithLifecycle()
+  val opening by viewModel.openCollection.collectAsStateWithLifecycle()
+  val layerGone by viewModel.layerGone.collectAsStateWithLifecycle()
+  // Offered on any collection, naming the one it belongs to. A shape saved before collections were
+  // recorded is offered only where its layer is.
+  val offered = resumable?.let { cp ->
+    val here = ui.templates.firstOrNull { it.id == cp.templateId }
+    if (here != null || cp.collectionId != null) cp to here else null
+  }
+  if (offered != null && ui.phase == CapturePhase.Idle && opening == null) {
+    val (cp, here) = offered
+    AlertDialog(
+      onDismissRequest = {},
+      title = { Text(stringResource(R.string.capture_resume_title)) },
+      text = {
+        if (layerGone && here == null) {
+          Text(stringResource(R.string.capture_resume_layer_gone, cp.collectionName ?: ""))
+        } else if (here != null) {
+          Text(stringResource(R.string.capture_resume_body, here.label, cp.vertices.size))
+        } else {
+          Text(stringResource(R.string.capture_resume_body_elsewhere, cp.collectionName ?: "", cp.vertices.size))
+        }
+      },
+      confirmButton = {
+        TextButton(onClick = viewModel::resume, modifier = Modifier.testTag("capture.resume.yes")) {
+          Text(stringResource(R.string.capture_resume_yes))
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = viewModel::discardResumable, modifier = Modifier.testTag("capture.resume.no")) {
+          Text(stringResource(R.string.capture_resume_no))
+        }
+      },
+      modifier = Modifier.testTag("capture.resume"),
+    )
+  }
   LaunchedEffect(ui.sketch) { ui.sketch?.let(controller::setSketch) ?: controller.clearSketch() }
   LaunchedEffect(loc.fix, loc.permissionGranted) {
     controller.setDeviceLocation(if (loc.permissionGranted) loc.fix?.let { LatLon(it.lat, it.lon) } else null)
@@ -183,7 +222,7 @@ fun CaptureOverlay(
     val fix = loc.fix
     if (pendingLocate && fix != null && !GpsBanners.isStale(fix, location.nowElapsedMs())) {
       pendingLocate = false
-      controller.centerOn(LatLon(fix.lat, fix.lon), zoom = maxOf(controller.zoom.value, LOCATE_ZOOM))
+      controller.centerOn(LatLon(fix.lat, fix.lon), zoom = controller.focusZoom(LOCATE_ZOOM))
     }
   }
 
@@ -225,15 +264,47 @@ fun CaptureOverlay(
         }
       CapturePhase.PickTemplate -> TemplatePicker(ui.templates, viewModel::choose, viewModel::cancel)
       CapturePhase.Placing -> {
-        Reticle(Modifier.align(Alignment.Center))
+        val snap by controller.snap.collectAsStateWithLifecycle()
+        DisposableEffect(controller) {
+          controller.tapToPlace = true
+          onDispose { controller.tapToPlace = false }
+        }
+        Reticle(Modifier.align(Alignment.Center), snapped = snap != null)
         PlacementPanel(
           ui = ui,
           banner = banner,
-          onReticle = { viewModel.placeAtReticle(controller.cameraCenter.value) },
+          onReticle = { viewModel.placeAtReticle(controller.snapped(controller.cameraCenter.value)) },
           viewModel = viewModel,
           modifier = Modifier.align(Alignment.BottomCenter).reportHeight(onPanelHeightChange),
         )
       }
+    }
+
+    ui.accuracyWarning?.let { w ->
+      AlertDialog(
+        onDismissRequest = viewModel::waitForBetterFix,
+        title = { Text(stringResource(R.string.capture_accuracy_title)) },
+        text = {
+          Text(
+            stringResource(
+              R.string.capture_accuracy_body,
+              w.fix.accuracyM?.let { formatMetres(it) } ?: "?",
+              formatMetres(w.requiredM),
+            ),
+          )
+        },
+        confirmButton = {
+          TextButton(onClick = viewModel::waitForBetterFix, modifier = Modifier.testTag("capture.accuracy.wait")) {
+            Text(stringResource(R.string.capture_accuracy_wait))
+          }
+        },
+        dismissButton = {
+          TextButton(onClick = viewModel::captureAnyway, modifier = Modifier.testTag("capture.accuracy.anyway")) {
+            Text(stringResource(R.string.capture_accuracy_anyway))
+          }
+        },
+        modifier = Modifier.testTag("capture.accuracy"),
+      )
     }
 
     if (settingsRationale) {
@@ -288,7 +359,7 @@ fun CaptureOverlay(
 private const val LOCATE_ZOOM = 17.0
 
 /** Each side of the GPS pill: the zoom column's width plus its margin and a gap, so the pill never covers it. */
-private val PILL_SIDE_CLEARANCE = 72.dp
+private val PILL_SIDE_CLEARANCE = Spacing.mapControl + 24.dp
 
 @Composable
 fun GpsPill(banner: GpsBanner, onClick: () -> Unit, modifier: Modifier = Modifier) {
@@ -335,10 +406,13 @@ fun GpsPill(banner: GpsBanner, onClick: () -> Unit, modifier: Modifier = Modifie
   )
 }
 
+/** The pin's colour while it would snap to a feature: magenta reads on light and dark basemaps, as on the web. */
+val SnapMarker = Color(0xFFD946EF)
+
 /** The design's reticle: white outer ring, accent inner ring and dot, four ticks. Never takes touches. */
 @Composable
-fun Reticle(modifier: Modifier = Modifier) {
-  val accent = MaterialTheme.colorScheme.primary
+fun Reticle(modifier: Modifier = Modifier, snapped: Boolean = false) {
+  val accent = if (snapped) SnapMarker else MaterialTheme.colorScheme.primary
   val description = stringResource(R.string.capture_reticle)
   Canvas(modifier.size(72.dp).testTag("capture.reticle").semantics { contentDescription = description }) {
     val c = Offset(size.width / 2, size.height / 2)
@@ -438,7 +512,15 @@ private fun PlacementPanel(
           stringResource(R.string.capture_averaging_waiting, a.counted, a.target)
         }
         Text(text, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("capture.averaging"))
-        if (a.rejected > 0) {
+        if (a.counted == 0 && a.rejected > 0) {
+          // Nothing counts: say why and how to carry on, rather than leave the person waiting.
+          Text(
+            stringResource(R.string.capture_averaging_none, formatMetres(viewModel.rejectLimitM)),
+            style = MaterialTheme.typography.bodySmall,
+            color = Contour.colors.warn,
+            modifier = Modifier.testTag("capture.averaging_none"),
+          )
+        } else if (a.rejected > 0) {
           Text(
             stringResource(R.string.capture_averaging_skipped, a.rejected, formatMetres(viewModel.rejectLimitM)),
             style = MaterialTheme.typography.bodySmall,
@@ -449,6 +531,13 @@ private fun PlacementPanel(
       }
 
       Problems(ui)
+
+      Text(
+        stringResource(R.string.capture_tap_hint),
+        style = MaterialTheme.typography.bodySmall,
+        color = Contour.colors.muted,
+        modifier = Modifier.testTag("capture.tap_hint"),
+      )
 
       if (template.kind == GeometryKind.Point) {
         PointCommits(ui, gpsReady, metres, onReticle, viewModel)
@@ -477,7 +566,6 @@ private fun PointCommits(ui: CaptureUiState, gpsReady: Boolean, metres: String?,
     if (ui.averaging != null) {
       Button(
         onClick = vm::acceptAverage,
-        enabled = ui.averaging.counted > 0,
         modifier = Modifier.weight(1f).heightIn(min = Spacing.commitButton).testTag("capture.accept_now"),
       ) { Text(stringResource(R.string.capture_accept_now)) }
     } else {
@@ -514,6 +602,7 @@ private fun VertexCommits(ui: CaptureUiState, gpsReady: Boolean, onReticle: () -
       modifier = Modifier.weight(1f).heightIn(min = Spacing.commitButton).testTag("capture.vertex_gps"),
     ) { Text(stringResource(R.string.capture_vertex_gps)) }
   }
+  StreamControls(ui, gpsReady, vm)
   Row(horizontalArrangement = Arrangement.spacedBy(Spacing.s8), modifier = Modifier.fillMaxWidth()) {
     OutlinedButton(
       onClick = vm::undo,
@@ -563,6 +652,86 @@ internal fun ProblemLines(problems: List<GeometryProblem>, notice: CaptureNotice
 }
 
 /** One decimal under 10 m, whole metres above, with the locale's own separator. */
-internal fun formatMetres(m: Double): String =
+fun formatMetres(m: Double): String =
   if (m < 1.0) String.format(Locale.getDefault(), "%.2f", m)
   else if (m < 10.0) String.format(Locale.getDefault(), "%.1f", m) else String.format(Locale.getDefault(), "%.0f", m)
+
+/** Stream, pause and resume, and undo of the last seconds, with a line saying what streaming is doing. */
+@Composable
+private fun StreamControls(ui: CaptureUiState, gpsReady: Boolean, vm: CaptureViewModel) {
+  val streaming = ui.stream == StreamMode.Running
+  // The phone must not sleep while it follows you; locking the screen stops the GPS watch.
+  val view = androidx.compose.ui.platform.LocalView.current
+  DisposableEffect(streaming) {
+    view.keepScreenOn = streaming
+    onDispose { view.keepScreenOn = false }
+  }
+  if (ui.stream != StreamMode.Off) {
+    val state = stringResource(if (streaming) R.string.capture_stream_running else R.string.capture_stream_paused)
+    val metres = Measure.formatLength(ui.streamPolicy.distanceM ?: StreamPolicy.DEFAULT_DISTANCE_M)
+    Text(
+      stringResource(R.string.capture_stream_status, state, metres),
+      style = MaterialTheme.typography.bodySmall,
+      modifier = Modifier.testTag("capture.stream_status"),
+    )
+    if (streaming && !ui.streamKeptAlive) {
+      Text(
+        stringResource(R.string.capture_stream_no_background),
+        style = MaterialTheme.typography.bodySmall,
+        color = Contour.colors.warn,
+        modifier = Modifier.testTag("capture.stream_no_background"),
+      )
+    }
+    if (ui.streamSkipped > 0) {
+      Text(
+        pluralStringResource(R.plurals.capture_stream_skipped, ui.streamSkipped, ui.streamSkipped, formatMetres(ui.streamPolicy.maxAccuracyM ?: StreamPolicy.FALLBACK_MAX_ACCURACY_M)),
+        style = MaterialTheme.typography.bodySmall,
+        color = Contour.colors.warn,
+        modifier = Modifier.testTag("capture.stream_skipped"),
+      )
+    }
+  }
+  // The notification that keeps streaming going with the screen off needs its permission (Android 13 and up):
+  // asked as streaming starts, and streaming starts whatever the answer.
+  val context = LocalContext.current
+  var afterAsk by remember { mutableStateOf<(() -> Unit)?>(null) }
+  val notificationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+    afterAsk?.invoke()
+    afterAsk = null
+  }
+  fun begin(go: () -> Unit) {
+    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU &&
+      context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
+    ) {
+      afterAsk = go
+      notificationLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+    } else {
+      go()
+    }
+  }
+  Row(horizontalArrangement = Arrangement.spacedBy(Spacing.s8), modifier = Modifier.fillMaxWidth()) {
+    when (ui.stream) {
+      StreamMode.Off -> FilledTonalButton(
+        onClick = { begin(vm::startStream) },
+        enabled = gpsReady && !ui.busy,
+        modifier = Modifier.weight(1f).testTag("capture.stream_start"),
+      ) { Text(stringResource(R.string.capture_stream_start)) }
+      StreamMode.Running -> FilledTonalButton(
+        onClick = vm::pauseStream,
+        modifier = Modifier.weight(1f).testTag("capture.stream_pause"),
+      ) { Text(stringResource(R.string.capture_stream_pause)) }
+      StreamMode.Paused -> FilledTonalButton(
+        onClick = { begin(vm::resumeStream) },
+        enabled = gpsReady && !ui.busy,
+        modifier = Modifier.weight(1f).testTag("capture.stream_resume"),
+      ) { Text(stringResource(R.string.capture_stream_resume)) }
+    }
+    if (ui.stream != StreamMode.Off) {
+      OutlinedButton(
+        onClick = { vm.undoRecent() },
+        enabled = ui.vertexAt.lastOrNull() != null && !ui.busy,
+        modifier = Modifier.weight(1f).testTag("capture.stream_undo"),
+      ) { Text(stringResource(R.string.capture_stream_undo, (CaptureViewModel.UNDO_WINDOW_MS / 1000).toInt())) }
+    }
+  }
+}

@@ -62,4 +62,19 @@
         <item quantity="one">%d edição ainda aguarda envio. Saia só depois que ela chegar ao portal.</item>
         <item quantity="other">%d edições ainda aguardam envio. Saia só depois que chegarem ao portal.</item>
     </plurals>
+    <string name="account_prefs_title">Preferências</string>
+    <string name="account_theme">Tema</string>
+    <string name="account_theme_system">Telefone</string>
+    <string name="account_theme_light">Claro</string>
+    <string name="account_theme_dark">Escuro</string>
+    <string name="account_keep_awake">Manter a tela ligada</string>
+    <string name="account_keep_awake_hint">A tela fica acesa enquanto o app está aberto. Gasta mais bateria.</string>
+    <string name="account_save_gallery">Salvar também as fotos na galeria</string>
+    <string name="account_save_gallery_hint">As fotos tiradas no app também são copiadas, com a localização, para a galeria do telefone, em um álbum GratisGIS. O app mantém a própria cópia de qualquer forma. Requer Android 10 ou mais recente.</string>
+    <string name="offline_free_space">%1$s livres neste dispositivo. Confira antes de baixar.</string>
+    <string name="account_snap">Ajustar aos objetos</string>
+    <string name="account_snap_hint">O pino salta para um vértice ou borda próximo de outro objeto, e o anel fica magenta quando vai ajustar.</string>
+    <string name="account_gps_required">Precisão GPS mais rígida neste dispositivo</string>
+    <string name="account_gps_required_hint">Peça mais do que a coleção exige. Nunca mais frouxa que a coleção. Deixe vazio para nenhuma.</string>
+    <string name="account_gps_required_invalid">Digite um número de %1$s a %2$s metros.</string>
 </resources>

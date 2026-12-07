@@ -62,6 +62,7 @@
  */
 
 import type { FeatureField } from './data-layer';
+import { evaluateFix } from './gps-accuracy';
 
 /** A form response: question or column name to value. */
 type FormResponse = Record<string, unknown>;
@@ -90,6 +91,7 @@ export interface GpsPosition {
   lon: number;
   lat: number;
   accuracyM: number;
+  /** Height above the WGS84 ellipsoid, metres (what a GNSS receiver and Android's Location.altitude report; the iOS app converts from its mean-sea-level reading). */
   altitudeM: number | null;
   altitudeAccuracyM: number | null;
   headingDeg: number | null;
@@ -99,6 +101,11 @@ export interface GpsPosition {
   /** Satellites used by the device's own receiver. An external receiver's count is in `gnss`. */
   satellites?: number | null;
   gnss?: GpsGnssDetails;
+  /**
+   * Where a position without `gnss` came from. The web client leaves it out (the browser's geolocation);
+   * the Android app sends 'device-gnss' for the phone's own receiver. An external receiver is `gnss`.
+   */
+  sourceType?: 'browser-geolocation' | 'device-gnss';
 }
 
 type GpsSlot =
@@ -113,6 +120,7 @@ type GpsSlot =
   | 'src_type'
   | 'src_type_code'
   | 'capture'
+  | 'below_requirement'
   | 'receiver'
   | 'fix_type'
   | 'num_sats'
@@ -159,6 +167,7 @@ const ALIASES: Record<GpsSlot, string[]> = {
   src_type: ['position_source_type'],
   src_type_code: ['esrignss_positionsourcetype'],
   capture: ['capture_method'],
+  below_requirement: ['gps_below_requirement'],
   receiver: ['gnss_receiver', 'esrignss_receiver'],
   fix_type: ['fix_type', 'gnss_fix_type', 'esrignss_fixtype'],
   num_sats: ['num_sats', 'sat_count', 'esrignss_numsats'],
@@ -202,7 +211,12 @@ export function classifyGpsField(name: string): GpsSlot | null {
 /** Field types that hold numbers. */
 const NUMERIC = new Set(['number']);
 
-function valueForSlot(slot: GpsSlot, pos: GpsPosition, fieldType: string): unknown {
+function valueForSlot(
+  slot: GpsSlot,
+  pos: GpsPosition,
+  fieldType: string,
+  requiredM: number | null,
+): unknown {
   const g = pos.gnss;
   switch (slot) {
     case 'longitude':
@@ -222,11 +236,15 @@ function valueForSlot(slot: GpsSlot, pos: GpsPosition, fieldType: string): unkno
     case 'fix_at':
       return new Date(pos.fixAt).toISOString();
     case 'src_type':
-      return g ? 'external-gnss' : 'browser-geolocation';
+      return g ? 'external-gnss' : (pos.sourceType ?? 'browser-geolocation');
     case 'src_type_code':
       return g ? 3 : 2;
     case 'capture':
       return 'point-collected';
+    case 'below_requirement':
+      // Only stamped when a requirement is in force; the flag column is
+      // otherwise left blank rather than filled with false.
+      return requiredM === null ? undefined : evaluateFix(pos.accuracyM, requiredM).flag;
     case 'receiver':
       return g?.receiver;
     case 'fix_type':
@@ -265,17 +283,25 @@ export function stampGpsMetadata<R extends FormResponse = FormResponse>(
   fields: ReadonlyArray<FeatureField>,
   response: R,
   position: GpsPosition | null,
+  /** The accuracy requirement in force on this device (metres), or null. */
+  requiredM: number | null = null,
 ): R & FormResponse {
   if (!position) return response as R & FormResponse;
   const out: FormResponse = { ...response };
   for (const f of fields) {
     const slot = classifyGpsField(f.name);
     if (!slot) continue;
+    const v = valueForSlot(slot, position, String(f.type), requiredM);
+    // The review flag is the one value a form default must not hide:
+    // a true from the fix replaces an existing false.
+    if (slot === 'below_requirement' && v === true) {
+      out[f.name] = true;
+      continue;
+    }
     // Form-supplied value wins. We only fill blanks.
     if (out[f.name] !== undefined && out[f.name] !== null && out[f.name] !== '') {
       continue;
     }
-    const v = valueForSlot(slot, position, String(f.type));
     if (v === null || v === undefined) continue;
     out[f.name] = v;
   }

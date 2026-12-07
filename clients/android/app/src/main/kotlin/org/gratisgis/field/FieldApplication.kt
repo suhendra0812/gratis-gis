@@ -5,6 +5,9 @@ import android.app.Application
 import android.content.Context
 import android.os.SystemClock
 import android.util.Log
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -227,6 +230,8 @@ class FieldApplication : Application() {
     override suspend fun onDiscarded(row: QueueEntity) {
       for (hook in discardHooks) hook(row)
     }
+    override suspend fun deletePhoto(blobId: String) = blobStore.delete(blobId)
+    override fun observeOnline() = connectivity.online
   }
 
   /**
@@ -254,12 +259,37 @@ class FieldApplication : Application() {
         }
       }
     }
+    // A worker that found nobody signed in ended with success, so signing in again (the owner of
+    // edits left in the queue by a sign-out or an expired session) has to start a drain itself.
+    appScope.launch {
+      auth.tokens.map { it?.subject }.distinctUntilChanged().filterNotNull().collect {
+        if (backgroundDrainEnabled) DrainScheduler.restart(this@FieldApplication)
+      }
+    }
+    // A submit queues the record and then deletes its draft. A kill between the two leaves a draft for
+    // a record that is already queued, which would be sent a second time if it were resumed and submitted.
+    appScope.launch { runCatching { reconcileDrafts() } }
     appScope.launch {
       // Queued rows, and layer attachments waiting on their own (a
       // form's photos go with its insert, so its queue row covers them).
+      var last = 0
       kotlinx.coroutines.flow.combine(db.queue().observeSendableCount(), db.blobs().observeSendableCount()) { rows, files -> rows + files }.collect { n ->
-        if (n > 0 && backgroundDrainEnabled) DrainScheduler.enqueue(this@FieldApplication)
+        val more = n > last
+        last = n
+        // New work restarts a drain that is only waiting out a backoff; the same work does not.
+        if (n > 0 && backgroundDrainEnabled) {
+          if (more) DrainScheduler.restart(this@FieldApplication) else DrainScheduler.enqueue(this@FieldApplication)
+        }
       }
+    }
+  }
+
+  /** Delete drafts whose record is already queued as an insert (the app was killed between the two steps of a submit). */
+  suspend fun reconcileDrafts() {
+    for (d in db.drafts().all()) {
+      val dataLayerId = d.dataLayerId ?: continue
+      val layerKey = d.layerKey ?: continue
+      if (db.queue().forFeature(d.collectionId, dataLayerId, layerKey, d.id).any { it.op == "insert" }) db.drafts().delete(d.id)
     }
   }
 
@@ -281,7 +311,7 @@ class FieldApplication : Application() {
   suspend fun drainContext(): DrainContext? {
     val client = connectFromCache() ?: return null
     val scope = accountScope() ?: return null
-    return DrainContext(db, engine.await(), client, scope, blobStore)
+    return DrainContext(db, engine.await(), client, scope, blobStore) { accountScope() == it }
   }
 
   @Synchronized
@@ -368,6 +398,74 @@ class PortalSettings(context: Context) {
     set(value) {
       prefs.edit().putBoolean("leftHanded", value).apply()
       _leftHanded.value = value
+    }
+
+  private val _themeMode = kotlinx.coroutines.flow.MutableStateFlow(
+    runCatching { org.gratisgis.field.core.design.ThemeMode.valueOf(prefs.getString("themeMode", null) ?: "") }
+      .getOrDefault(org.gratisgis.field.core.design.ThemeMode.System),
+  )
+
+  /** Light, dark or follow the phone. Per device: an automatic switch to dark at noon in a shadow is a real failure. */
+  val themeModeFlow: kotlinx.coroutines.flow.StateFlow<org.gratisgis.field.core.design.ThemeMode> = _themeMode
+
+  var themeMode: org.gratisgis.field.core.design.ThemeMode
+    get() = _themeMode.value
+    set(value) {
+      prefs.edit().putString("themeMode", value.name).apply()
+      _themeMode.value = value
+    }
+
+  private val _snapToFeatures = kotlinx.coroutines.flow.MutableStateFlow(prefs.getBoolean("snapToFeatures", true))
+
+  /** The placement pin snaps onto nearby features' vertices and edges. On unless switched off. */
+  val snapToFeaturesFlow: kotlinx.coroutines.flow.StateFlow<Boolean> = _snapToFeatures
+
+  var snapToFeatures: Boolean
+    get() = _snapToFeatures.value
+    set(value) {
+      prefs.edit().putBoolean("snapToFeatures", value).apply()
+      _snapToFeatures.value = value
+    }
+
+  private val _keepScreenOn = kotlinx.coroutines.flow.MutableStateFlow(prefs.getBoolean("keepScreenOn", false))
+
+  /** Keeps the screen awake while the app is open, so a phone propped up at a site does not lock mid-form. */
+  val keepScreenOnFlow: kotlinx.coroutines.flow.StateFlow<Boolean> = _keepScreenOn
+
+  var keepScreenOn: Boolean
+    get() = _keepScreenOn.value
+    set(value) {
+      prefs.edit().putBoolean("keepScreenOn", value).apply()
+      _keepScreenOn.value = value
+    }
+
+  private val _saveToGallery = kotlinx.coroutines.flow.MutableStateFlow(prefs.getBoolean("saveToGallery", false))
+
+  /** A photo taken in the app is also copied to the phone's gallery. Off unless switched on; the app keeps its own copy either way. */
+  val saveToGalleryFlow: kotlinx.coroutines.flow.StateFlow<Boolean> = _saveToGallery
+
+  var saveToGallery: Boolean
+    get() = _saveToGallery.value
+    set(value) {
+      prefs.edit().putBoolean("saveToGallery", value).apply()
+      _saveToGallery.value = value
+    }
+
+  private val _gpsRequiredM = kotlinx.coroutines.flow.MutableStateFlow(
+    prefs.getFloat("gpsRequiredM", -1f).takeIf { it > 0f }?.toDouble(),
+  )
+
+  /**
+   * A stricter GPS accuracy than the collection asks for, in metres, on this device only. Null for none.
+   * Looser than a collection's requirement has no effect: the shared rule takes the smaller.
+   */
+  val gpsRequiredMFlow: kotlinx.coroutines.flow.StateFlow<Double?> = _gpsRequiredM
+
+  var gpsRequiredM: Double?
+    get() = _gpsRequiredM.value
+    set(value) {
+      prefs.edit().apply { if (value == null) remove("gpsRequiredM") else putFloat("gpsRequiredM", value.toFloat()) }.apply()
+      _gpsRequiredM.value = value
     }
 
   companion object {

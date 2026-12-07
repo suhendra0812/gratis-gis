@@ -15,10 +15,12 @@ import org.gratisgis.field.core.database.BlobStates
 import org.gratisgis.field.core.testing.Screenshots
 import org.gratisgis.field.feature.map.LatLon
 import org.gratisgis.field.feature.map.MapTestHooks
+import androidx.compose.ui.test.performClick
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -75,6 +77,15 @@ class DraftLifecycleTest {
   }
 
   @Test
+  fun aPlacedFeatureIsADraftAsSoonAsItsFormOpensWithNoAnswerYet() {
+    openMapWithPhotoForm()
+    flow.placePointAtCrosshair()
+    flow.waitFor(what = "the draft with the placed place") { drafts().singleOrNull()?.geometryJson != null }
+    val draft = drafts().single()
+    assertTrue(draft.geometryJson!!.contains("Point"))
+  }
+
+  @Test
   fun aLeftDraftKeepsItsOwnPhotoWhileAnotherFeatureIsCollected() {
     openMapWithPhotoForm()
 
@@ -107,6 +118,62 @@ class DraftLifecycleTest {
     leaveForm()
     assertTrue(drafts().single().responseJson.contains(photoA))
     assertNotNull(blobs().firstOrNull { it.id == photoA })
+  }
+
+  @Test
+  fun aLeftDraftKeepsAPhotoTakenForTheRecordItselfAndResumeShowsIt() {
+    openMapWithPhotoForm()
+    flow.placePointAtCrosshair()
+    flow.waitForTag("form.photo.add._attachments")
+    compose.onNodeWithTag("form.photo.add._attachments").performScrollTo().performClick()
+    flow.waitForTag("screen.camera")
+    flow.waitFor(what = "shutter enabled") { flow.hasTag("camera.shutter") }
+    flow.tap("camera.shutter")
+    flow.waitForTag("camera.thumb.0")
+    val row = blobs().single()
+    assertNull("a record photo belongs to no question", row.fieldKey)
+    flow.tap("camera.done")
+    flow.waitForTag("form.photo._attachments.${row.id}")
+    leaveForm()
+    assertEquals(BlobStates.HELD, blobs().single { it.id == row.id }.state)
+    assertEquals(1, drafts().size)
+
+    flow.reopenCollectionPage()
+    flow.tap("collection.draft")
+    flow.waitForTag("form.photo._attachments.${row.id}")
+    leaveForm()
+    assertNotNull(blobs().firstOrNull { it.id == row.id })
+  }
+
+  @Test
+  fun theMapComesBackToWhereItWasAfterTheCameraForTheRecordsPhoto() {
+    openMapWithPhotoForm()
+    flow.waitFor(what = "the map centre") { MapTestHooks.controller?.cameraCenter?.value != null }
+    flow.placePointAtCrosshair()
+    // Zoom in well past the framing, as a collector standing at the spot does, and let the camera settle.
+    val spot = checkNotNull(MapTestHooks.controller!!.cameraCenter.value)
+    MapTestHooks.controller!!.centerOn(LatLon(spot.lat + 0.0003, spot.lon + 0.0003), 19.0)
+    flow.waitFor(what = "the camera to settle") {
+      val c = MapTestHooks.controller!!.cameraCenter.value
+      c != null && Math.abs(c.lat - (spot.lat + 0.0003)) < 1e-5 && Math.abs(MapTestHooks.controller!!.zoom.value - 19.0) < 0.05
+    }
+    val before = checkNotNull(MapTestHooks.controller!!.cameraCenter.value)
+    val zoomBefore = MapTestHooks.controller!!.zoom.value
+
+    compose.onNodeWithTag("form.photo.add._attachments").performScrollTo().performClick()
+    flow.waitForTag("screen.camera")
+    flow.waitFor(what = "shutter enabled") { flow.hasTag("camera.shutter") }
+    flow.tap("camera.shutter")
+    flow.waitForTag("camera.thumb.0")
+    flow.tap("camera.done")
+    flow.waitForTag("form.submit")
+
+    // Back on the map: the same place and zoom, not the whole collection.
+    flow.waitFor(what = "the camera back where it was") {
+      val c = MapTestHooks.controller?.cameraCenter?.value
+      c != null && Math.abs(c.lat - before.lat) < 1e-5 && Math.abs(c.lon - before.lon) < 1e-5 &&
+        Math.abs(MapTestHooks.controller!!.zoom.value - zoomBefore) < 0.05
+    }
   }
 
   @Test
@@ -192,6 +259,18 @@ class DraftLifecycleTest {
     flow.reopenCollectionPage()
     flow.waitForTag("collection.draft")
     Screenshots.captureScreen("collection-page-with-draft")
+  }
+
+  @Test
+  fun theDraftsChipOnTheCollectionCardOpensTheDraftsNotTheMap() {
+    openMapWithPhotoForm()
+    flow.placePointAtCrosshair()
+    leaveForm()
+    if (flow.hasTag("map.back")) flow.tap("map.back")
+    flow.waitForTag("collections.drafts")
+    flow.tap("collections.drafts")
+    flow.waitForTag("collection.draft")
+    assertFalse("the map must not open", flow.hasTag("map.back"))
   }
 
   @Test

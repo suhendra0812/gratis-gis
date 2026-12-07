@@ -73,6 +73,7 @@ class OfflineAreasTest {
   fun aDownloadedAreaIsReadyWithItsSizeAndCanBeDeletedAndFetchedAgain() {
     openAreas()
     compose.onNodeWithTag("offlineareas.state.$area").assertTextEquals("Ready")
+    compose.onNodeWithTag("offlineareas.free_space").assertTextContains("free on this device", substring = true)
     // 3467 bytes, the fixture basemap.
     compose.onNodeWithTag("offlineareas.meta.$area").assertTextContains("3 KB", substring = true)
     compose.onNodeWithTag("offlineareas.meta.$area").assertTextContains("zoom 8 to 14", substring = true)
@@ -119,7 +120,7 @@ class OfflineAreasTest {
     flow.waitFor(what = "the delta requests") {
       FixtureSession.portal.requestsTo("/delta").any { it.query.contains("since=7") }
     }
-    flow.waitFor(what = "the update to finish") { !flow.hasTag("offlineareas.progress") && flow.hasTag("offlineareas.job.dismiss") }
+    flow.waitFor(what = "the update to finish") { !flow.hasTag("offlineareas.progress") && !flow.hasTag("offlineareas.job.text") }
     assertEquals("an update does not pull the layers in full again", fullPulls, FixtureSession.portal.requestsTo("/geojson").size)
     compose.onNodeWithTag("offlineareas.data.summary").assertTextContains("3 layers", substring = true)
     Screenshots.captureScreen("offline-areas-updated")

@@ -12,8 +12,17 @@ import org.gratisgis.field.FieldApplication
 import org.gratisgis.field.core.database.DraftEntity
 import org.gratisgis.field.core.database.LayerEntity
 import org.gratisgis.field.core.network.ItemSummary
+import org.gratisgis.field.core.network.hasMap
 import org.gratisgis.field.feature.sync.DownloadProgress
+import org.gratisgis.field.feature.offline.CollectionRemoval
 import org.gratisgis.field.feature.offline.OfflineJob
+import org.gratisgis.field.feature.offline.RemovalPreview
+import org.gratisgis.field.feature.outbox.OutboxRow
+import org.gratisgis.field.feature.outbox.observeRows
+import org.gratisgis.field.feature.sync.CollectionEntry
+import org.gratisgis.field.feature.sync.CollectionEntryRules
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 data class CollectionState(
   val collection: ItemSummary,
@@ -26,9 +35,26 @@ data class CollectionState(
   val error: String? = null,
   /** A draft the person asked to discard, with how many photos go with it, waiting on the confirmation. */
   val discardAsk: DiscardAsk? = null,
+  val removeAsk: RemoveAsk? = null,
+  /** Whether the collection opens on its map or on its forms (see [CollectionEntryRules]). Decided from what is on the device. */
+  val opens: CollectionEntry = CollectionEntry.Map,
+  /** True when the collection has a map to open at all; a form-first collection may not. */
+  val hasMap: Boolean = true,
+  /** Tables a new record can be started on, for the form start screen. */
+  val formLayers: List<LayerEntity> = emptyList(),
+  /** This collection's records still waiting to be sent (the Outbox's rows, narrowed to this collection). */
+  val queued: List<OutboxRow> = emptyList(),
+  /** Getting a form-first collection ready to fill in without a download. */
+  val preparing: Boolean = false,
 )
 
 data class DiscardAsk(val draft: DraftEntity, val photos: Int)
+
+/**
+ * Taking the collection off the device, waiting on the person. [final] is the second step, asked only
+ * when work that was never sent would be lost.
+ */
+data class RemoveAsk(val preview: RemovalPreview, val final: Boolean = false)
 
 /**
  * One collection's page: take it offline (or refresh the copy) and the
@@ -44,6 +70,11 @@ class CollectionViewModel(application: Application, collection: ItemSummary) : A
 
   init {
     refresh()
+    viewModelScope.launch {
+      app.outboxEnvironment.observeRows().collect { rows ->
+        _state.update { it.copy(queued = rows.filter { r -> r.collectionId == collection.id }) }
+      }
+    }
     // A download is a job of the application, shared with the Offline areas screen, so the two
     // can never fetch the same collection at once. This page shows it and reloads when it ends.
     val id = collection.id
@@ -74,14 +105,22 @@ class CollectionViewModel(application: Application, collection: ItemSummary) : A
       // they belong to on this portal. Another account's copy reads as
       // not downloaded; downloading replaces it.
       val own = scope != null && stored != null && scope.ownsCollection(stored)
+      val layers = if (own) app.db.layers().forCollection(id) else emptyList()
+      val links = if (own) org.gratisgis.field.feature.sync.RelatedLinks.load(app.db, id) else emptyList()
+      val data = _state.value.collection.data ?: stored?.dataJson?.let { runCatching { kotlinx.serialization.json.Json.parseToJsonElement(it) as? kotlinx.serialization.json.JsonObject }.getOrNull() }
       _state.update {
         it.copy(
-          layers = if (own) app.db.layers().forCollection(id) else emptyList(),
+          opens = CollectionEntryRules.resolve(data, layers, links),
+          hasMap = _state.value.collection.hasMap(),
+          formLayers = CollectionEntryRules.formTargets(layers, links),
+          layers = layers,
           featureCount = if (own) app.db.features().countForCollection(id) else 0,
           downloadedAt = if (own) stored?.downloadedAt else null,
-          // A draft with no place cannot be resumed; none is listed.
           drafts = if (scope == null) emptyList()
-          else app.db.drafts().forCollection(id).filter { d -> scope.ownsDraft(d) && d.geometryJson != null },
+          else app.db.drafts().forCollection(id).filter { d ->
+            // A draft on the map needs its place to be resumed; a record on a table has none and never will.
+            scope.ownsDraft(d) && (d.geometryJson != null || layers.any { l -> l.dataLayerId == d.dataLayerId && l.layerKey == d.layerKey && l.geometryType == null })
+          },
         )
       }
     }
@@ -95,6 +134,30 @@ class CollectionViewModel(application: Application, collection: ItemSummary) : A
     app.offlineJobs.start(item.id, OfflineJob.Kind.Collection) { onProgress ->
       val downloader = app.offlineEnvironment.downloader() ?: error("Not connected")
       downloader.download(item, scope, onProgress)
+    }
+  }
+
+  /**
+   * A form-first collection can be filled in without downloading it: fetch its layers' schemas and forms
+   * (no records), then [onReady]. Needs a connection; says so when it fails.
+   */
+  fun prepareOnline(onReady: () -> Unit) {
+    val client = app.portal ?: return fail("Not connected")
+    val scope = app.accountScope() ?: return fail("Signed out")
+    _state.update { it.copy(preparing = true, error = null) }
+    viewModelScope.launch {
+      try {
+        val downloader = app.offlineEnvironment.downloader() ?: error("Not connected")
+        withContext(Dispatchers.IO) { downloader.provision(client.getItem(_state.value.collection.id), scope) }
+        refresh()
+        onReady()
+      } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+      } catch (t: Throwable) {
+        fail(t.message ?: t.toString())
+      } finally {
+        _state.update { it.copy(preparing = false) }
+      }
     }
   }
 
@@ -126,6 +189,41 @@ class CollectionViewModel(application: Application, collection: ItemSummary) : A
         app.db.drafts().delete(draft.id)
       }
       refresh()
+    }
+  }
+
+  /** Step one: say what goes (and how much of it was never sent) before anything is deleted. */
+  fun askRemove() {
+    val scope = app.accountScope() ?: return fail("Signed out")
+    viewModelScope.launch {
+      val preview = CollectionRemoval(app.db, app.blobStore).preview(scope, _state.value.collection.id)
+      _state.update { it.copy(removeAsk = RemoveAsk(preview), error = null) }
+    }
+  }
+
+  fun cancelRemove() {
+    _state.update { it.copy(removeAsk = null) }
+  }
+
+  /** Confirm: a second, sharper question when unsent work would be lost; otherwise remove now. */
+  fun confirmRemove() {
+    val ask = _state.value.removeAsk ?: return
+    if (ask.preview.losesWork && !ask.final) {
+      _state.update { it.copy(removeAsk = ask.copy(final = true)) }
+      return
+    }
+    val scope = app.accountScope() ?: return fail("Signed out")
+    _state.update { it.copy(removeAsk = null, busy = true) }
+    viewModelScope.launch {
+      try {
+        val done = CollectionRemoval(app.db, app.blobStore).remove(scope, _state.value.collection.id)
+        if (!done) fail(getApplication<Application>().getString(org.gratisgis.field.R.string.collection_remove_sending))
+      } catch (t: Throwable) {
+        fail(t.message ?: t.toString())
+      } finally {
+        _state.update { it.copy(busy = false) }
+        refresh()
+      }
     }
   }
 

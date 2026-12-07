@@ -21,6 +21,9 @@ import org.gratisgis.field.feature.forms.ReadoutRow
 import org.gratisgis.field.feature.forms.ReadoutWords
 import org.gratisgis.field.feature.forms.R as FormsR
 import org.gratisgis.field.feature.map.GeometryKind
+import org.gratisgis.field.feature.sync.RelatedLinks
+import org.gratisgis.field.feature.sync.RelatedRow
+import org.gratisgis.field.feature.sync.RelatedRows
 import java.util.Locale
 
 data class FeatureDetailsState(
@@ -38,12 +41,40 @@ data class FeatureDetailsState(
   val canEdit: Boolean = false,
   /** Whether the shape can be moved vertex by vertex here. */
   val canMove: Boolean = false,
+  /** The feature has a shape to walk to. */
+  val hasGeometry: Boolean = false,
   /** The own-edit window: Closed hides edit, move and delete, Open says how long is left. */
   val window: EditWindow = EditWindow.Unlimited,
+  /** The feature's pictures, for the thumbnail strip. Filled in after the rows, so the sheet is not held up. */
+  val photos: List<FeaturePhoto> = emptyList(),
+  /** The feature's related records, per related table. Filled in after the rows, like [photos]. */
+  val related: List<RelatedSection> = emptyList(),
+  /** What a related record's form says it is for ("For Outfall 12"): the feature's own title, else its layer's name. */
+  val title: String = "",
+  /** What the feature is called under the big title: the layer's name, or a related record's own record name ("Sampling visit"). */
+  val subtitle: String = "",
+  /** For a related record: the parent's title, for the back link at the top ("SW-03 Outfall at Mill Creek"). */
+  val parentTitle: String? = null,
+  /** "Last edited Dec 3, 2026, 3:45 PM", from the feature's own edit time; null when it carries none. */
+  val lastEdited: String? = null,
   val confirmDelete: Boolean = false,
+  /** What the delete confirmation says about the feature's related records. */
+  val deleteWarning: DeleteWarning = DeleteWarning.Plain,
   val busy: Boolean = false,
   val message: String? = null,
 )
+
+/** What deleting a feature does to its related records, for the confirmation. */
+sealed interface DeleteWarning {
+  /** No related records go with it. */
+  data object Plain : DeleteWarning
+
+  /** These go with it, per related table: its label and count. [unknown] when a table could not be counted (offline, live). */
+  data class Related(val tables: List<Pair<String, Int>>, val unknown: Boolean) : DeleteWarning
+
+  /** A related table refuses the delete while it has records: they have to go first. */
+  data class Blocked(val label: String, val count: Int) : DeleteWarning
+}
 
 /**
  * The details sheet's model (design `1h`): the feature the person
@@ -99,24 +130,93 @@ class FeatureDetailsViewModel(application: Application, private val ref: Feature
         userId = feature.account.userId,
       )
       val open = feature.layer.addable && window != EditWindow.Closed
+      // A related record (a visit) is named by its date, as its row in the parent's list is; a feature by its own name.
+      val link = RelatedLinks.parentLinkOf(RelatedLinks.load(app.db, ref.collectionId), ref.dataLayerId, ref.layerKey)
+      val title = if (link != null) {
+        RelatedRows.rowTitle(RelatedRow(ref.globalId, feature.properties), link.sortField, link.recordName, ::formatDateTime)
+      } else {
+        RelatedRows.title(feature.properties) ?: feature.layer.label
+      }
+      val parentTitle = ref.parentRef()?.let { p -> runCatching { parentTitleOf(p) }.getOrNull() }
       _state.update {
         it.copy(
           loading = false,
           layerLabel = feature.layer.label,
+          title = title,
+          subtitle = link?.recordName ?: feature.layer.label,
+          parentTitle = parentTitle,
+          lastEdited = lastEditedText(feature.properties),
           rows = rows,
           place = placeText(feature.geometry),
           kind = GeometryKind.from(feature.layer.geometryType),
           queued = feature.queued,
           canEdit = open,
           canMove = open && vertexEdit != null,
+          hasGeometry = feature.geometry != null,
           window = window,
           message = form.tooNewMessage,
         )
       }
+      // After the sheet is up: reading the portal for attachments can take a while on a poor link.
+      val onPortal = !feature.queued || feature.observationId != null
+      loadRelated(feature)
+      val photos = FeaturePhotos.find(app, ref, feature.layer, feature.properties, feature.account, onPortal)
+      _state.update { it.copy(photos = photos) }
     } catch (t: Throwable) {
       _state.update { it.copy(loading = false, message = t.message ?: t.toString()) }
     }
   }
+
+  private suspend fun loadRelated(feature: LoadedFeature) {
+    val sections = runCatching { RelatedSectionsLoader(app).load(ref, feature.account) }.getOrNull() ?: return
+    _state.update { it.copy(related = sections) }
+  }
+
+  /**
+   * Read the related records again: the sheet comes back into view after a related record was added (its
+   * form is a screen of its own), and the new one must show at once.
+   */
+  fun refreshRelated() {
+    val feature = loaded ?: return
+    viewModelScope.launch { loadRelated(feature) }
+  }
+
+  /**
+   * A date, or a date and time, from a record as this device writes it: "Dec 2, 2026" for a day,
+   * "Nov 30, 2026, 2:40 PM" for a moment (shown in the device's own zone). Null when it is neither.
+   */
+  fun formatDateTime(text: String): String? = runCatching {
+    val t = text.replace(' ', 'T')
+    val zone = java.time.ZoneId.systemDefault()
+    val medium = java.time.format.FormatStyle.MEDIUM
+    val short = java.time.format.FormatStyle.SHORT
+    if (t.length == 10) {
+      java.time.format.DateTimeFormatter.ofLocalizedDate(medium).format(java.time.LocalDate.parse(t))
+    } else {
+      val instant = runCatching { java.time.OffsetDateTime.parse(t).toInstant() }.getOrNull()
+        ?: java.time.LocalDateTime.parse(t).atZone(zone).toInstant()
+      java.time.format.DateTimeFormatter.ofLocalizedDateTime(medium, short).withZone(zone).format(instant)
+    }
+  }.getOrNull()
+
+  /** "Last edited ... on ..." from `_edited_*`, else `_created_*`; the person is named only when the feature carries a name, not an id. */
+  private fun lastEditedText(p: JsonObject): String? {
+    fun str(k: String) = (p[k] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() }
+    val at = (str("_edited_at") ?: str("_created_at"))?.let(::formatDateTime) ?: return null
+    val by = (str("_edited_by") ?: str("_created_by"))?.takeIf { !Regex("^[0-9a-fA-F-]{32,36}$").matches(it) }
+    return if (by != null) app.getString(R.string.details_last_edited_by, by, at) else app.getString(R.string.details_last_edited, at)
+  }
+
+  /** The title the parent's own details show, for the back link. */
+  private suspend fun parentTitleOf(parent: FeatureRef): String? {
+    val f = loader.load(parent) ?: return null
+    val link = RelatedLinks.parentLinkOf(RelatedLinks.load(app.db, parent.collectionId), parent.dataLayerId, parent.layerKey)
+    return if (link != null) RelatedRows.rowTitle(RelatedRow(parent.globalId, f.properties), link.sortField, link.recordName, ::formatDateTime)
+    else RelatedRows.title(f.properties) ?: f.layer.label
+  }
+
+  /** The language the record name is written into "Add …" with. */
+  val language: String get() = app.resources.configuration.locales[0].language
 
   private fun placeText(geometry: JsonObject?): String? {
     geometry ?: return null
@@ -132,7 +232,32 @@ class FeatureDetailsViewModel(application: Application, private val ref: Feature
     }
   }
 
-  fun askDelete() = _state.update { it.copy(confirmDelete = true) }
+  /**
+   * Open the delete confirmation. A feature with related tables is counted afresh first, so the warning names
+   * what goes with it (the portal is sent that confirmation with the delete, see QueueDrain).
+   */
+  fun askDelete() {
+    val feature = loaded ?: return
+    _state.update { it.copy(busy = true) }
+    viewModelScope.launch {
+      val warning = runCatching { deleteWarning(feature) }.getOrDefault(DeleteWarning.Related(emptyList(), unknown = true))
+      _state.update { it.copy(busy = false, confirmDelete = true, deleteWarning = warning) }
+    }
+  }
+
+  private suspend fun deleteWarning(feature: LoadedFeature): DeleteWarning {
+    val cascades = RelatedLinks.cascadesFrom(RelatedLinks.load(app.db, ref.collectionId), ref.dataLayerId, ref.layerKey)
+    if (cascades.isEmpty()) return DeleteWarning.Plain
+    val sections = RelatedSectionsLoader(app).load(ref, feature.account)
+    _state.update { it.copy(related = sections) }
+    val counted = cascades.map { link -> link to sections.firstOrNull { it.link == link } }
+    counted.firstOrNull { (link, section) -> link.onParentDelete == "block" && (section?.count ?: 0) > 0 }?.let { (link, section) ->
+      return DeleteWarning.Blocked(link.label, section?.count ?: 0)
+    }
+    val tables = counted.mapNotNull { (link, section) -> section?.takeIf { it.count > 0 }?.let { link.label to it.count } }
+    val unknown = counted.any { (_, section) -> section == null || section.unavailable }
+    return if (tables.isEmpty() && !unknown) DeleteWarning.Plain else DeleteWarning.Related(tables, unknown)
+  }
 
   fun cancelDelete() = _state.update { it.copy(confirmDelete = false) }
 
@@ -143,6 +268,14 @@ class FeatureDetailsViewModel(application: Application, private val ref: Feature
     viewModelScope.launch {
       try {
         loader.queueDelete(ref, feature)
+        // Records added under it on this phone and not sent yet are dropped with it, so they never reach
+        // the portal pointing at a feature that is gone. Sent ones go with it on the portal.
+        val cascades = RelatedLinks.cascadesFrom(RelatedLinks.load(app.db, ref.collectionId), ref.dataLayerId, ref.layerKey)
+        for (section in _state.value.related.filter { it.link in cascades }) {
+          for (row in section.rows.filter { it.pending }) {
+            runCatching { loader.dropUnsentChild(ref.collectionId, section.link, row.globalId, feature.account) }
+          }
+        }
         onDone()
       } catch (t: Throwable) {
         _state.update { it.copy(message = t.message ?: t.toString()) }

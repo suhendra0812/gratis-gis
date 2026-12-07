@@ -1,6 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <resources>
+    <string name="capture_resume_title">Pick up where you left off?</string>
+    <string name="capture_resume_body">Your unfinished %1$s has %2$d vertices. The app closed before you finished it.</string>
+    <string name="capture_resume_body_elsewhere">Your unfinished line or polygon in %1$s has %2$d vertices. The app closed before you finished it. Resume opens that collection.</string>
+    <string name="capture_resume_layer_gone">The layer of your unfinished shape in %1$s does not take new features right now. Resume tries again once the collection has loaded; Discard lets the shape go.</string>
+    <string name="capture_resume_yes">Resume</string>
+    <string name="capture_resume_no">Discard</string>
     <string name="capture_add">Add feature</string>
     <string name="capture_pick_title">What are you adding?</string>
     <string name="capture_kind_point">Point</string>
@@ -45,6 +51,7 @@
     <string name="capture_notice_no_center">The map is not ready yet.</string>
     <string name="capture_gps_approximate">Precise location is off. Tap to open settings.</string>
     <string name="capture_averaging_skipped">%1$d skipped: worse than %2$s m.</string>
+    <string name="capture_averaging_none">Nothing has counted yet: every fix is worse than %1$s m. Move to open sky, or tap Accept now to use the current fix (it will ask if it is too loose).</string>
     <string name="capture_settings_title">Allow precise location</string>
     <string name="capture_settings_body">Precise location is needed to place features by GPS. Open settings to allow it.</string>
     <string name="capture_settings_open">Open settings</string>
@@ -55,4 +62,32 @@
     <string name="move_hint_point">Pan the map to put the crosshair where the point should be, then tap Move here.</string>
     <string name="move_hint_pick">Pan the map to put the crosshair on a vertex, then tap Pick vertex.</string>
     <string name="move_hint_picked">Vertex %1$d of %2$d is ringed. Pan to where it should go, then tap Move here.</string>
+    <string name="capture_stream_start">Stream</string>
+    <string name="capture_stream_pause">Pause</string>
+    <string name="capture_stream_resume">Resume</string>
+    <string name="capture_stream_undo">Undo last %1$d s</string>
+    <string name="capture_stream_running">Streaming</string>
+    <string name="capture_stream_paused">Paused</string>
+    <string name="capture_stream_status">%1$s: a vertex every %2$s of walking. You can still add vertices by hand.</string>
+    <string name="capture_stream_no_background">Streaming will stop when the screen locks. Allow precise location for the app to keep it going.</string>
+    <plurals name="capture_stream_skipped">
+        <item quantity="one">%1$d fix skipped, looser than %2$s m.</item>
+        <item quantity="other">%1$d fixes skipped, looser than %2$s m.</item>
+    </plurals>
+    <string name="navigate_heading_to">Heading to %1$s</string>
+    <string name="navigate_waiting">Waiting for GPS</string>
+    <string name="navigate_stale">GPS signal lost. Waiting for a new fix.</string>
+    <string name="navigate_arrived">You\'re here</string>
+    <string name="navigate_accuracy">GPS accuracy ±%1$s</string>
+    <string name="navigate_stop">Stop</string>
+    <string name="navigate_no_compass">No compass on this phone. Walk a few steps and the arrow will follow your direction.</string>
+    <string name="navigate_using_course">Arrow follows your walking direction</string>
+    <string name="navigate_using_compass">Arrow follows the phone compass</string>
+    <string name="navigate_calibrate">Compass looks unsteady. Move away from vehicles and metal, or wave the phone in a figure eight.</string>
+    <string name="navigate_gps_rough">GPS is rough right now, so the distance may be off by about the accuracy shown.</string>
+    <string name="capture_tap_hint">Tap the map or drag it to place</string>
+    <string name="capture_accuracy_title">The GPS fix is not accurate enough</string>
+    <string name="capture_accuracy_body">Your position is accurate to %1$s m. The required accuracy is %2$s m or better. You can wait for a better fix, or capture the point anyway and it will be flagged for review.</string>
+    <string name="capture_accuracy_wait">Wait for a better fix</string>
+    <string name="capture_accuracy_anyway">Capture anyway</string>
 </resources>

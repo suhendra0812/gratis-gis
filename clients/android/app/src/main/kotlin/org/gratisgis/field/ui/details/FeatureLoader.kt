@@ -14,6 +14,7 @@ import org.gratisgis.field.core.database.LayerEntity
 import org.gratisgis.field.feature.map.QueuedEdits
 import org.gratisgis.field.feature.sync.FeatureEdit
 import org.gratisgis.field.feature.sync.FeatureQueue
+import org.gratisgis.field.feature.sync.InsertedCopy
 
 /** One feature as this device sees it: the cached copy with its own unsent edits laid over. */
 data class LoadedFeature(
@@ -38,9 +39,10 @@ class FeatureLoader(private val app: FieldApplication) {
     val rows = app.db.queue().forFeature(ref.collectionId, ref.dataLayerId, ref.layerKey, ref.globalId)
       .filter { account.ownsQueueRow(it) }
     val cached = app.db.features().get(ref.collectionId, ref.dataLayerId, ref.layerKey, ref.globalId)
-    val base = cached?.featureJson
-      ?: rows.firstOrNull { it.op == "insert" && it.syncStatus != "rejected" }?.let { QueuedEdits.featureFromInsert(it) }
-      ?: return@withContext null
+    val queuedInsert = rows.firstOrNull { it.op == "insert" && it.syncStatus != "rejected" }?.let { QueuedEdits.featureFromInsert(it, allowNoGeometry = layer.geometryType == null) }
+    // A feature of a collection drawn live from the portal is not in Room: read it from the portal now.
+    val live = if (cached == null && queuedInsert == null) fetchLive(ref) else null
+    val base = cached?.featureJson ?: queuedInsert ?: live ?: return@withContext null
     val applied = QueuedEdits.apply(base, rows.sortedBy { it.queuedAt })
     val featureJson = (applied as? QueuedEdits.Applied.Feature) ?: return@withContext null
     val feature = runCatching { json.parseToJsonElement(featureJson.featureJson) as? JsonObject }.getOrNull()
@@ -51,9 +53,31 @@ class FeatureLoader(private val app: FieldApplication) {
       properties = props,
       geometry = (feature["geometry"] as? JsonObject),
       observationId = (props["_observation_id"] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.contentOrNull?.takeIf { it.isNotEmpty() },
-      queued = featureJson.queued || cached == null,
+      queued = featureJson.queued || (cached == null && live == null),
       account = account,
     )
+  }
+
+  /**
+   * The feature as the portal has it, for a collection that is not downloaded. Null when the collection is on
+   * the device, the phone is offline, or the portal does not answer: the details then say it is not available.
+   * Nothing is kept in Room; the next open asks again, so the form is always built on current values and the
+   * `_observation_id` an edit is guarded by is the live one.
+   */
+  private suspend fun fetchLive(ref: FeatureRef): String? {
+    val row = app.db.collections().get(ref.collectionId)
+    val account = app.accountScope() ?: return null
+    // Only this account's downloaded copy is read from Room; another account's is a live collection to this one.
+    if (row == null || (row.downloadedAt != null && account.ownsCollection(row)) || !app.connectivity.online.value) return null
+    val client = app.portal ?: return null
+    return try {
+      val text = client.getFeaturesByEntity(ref.dataLayerId, ref.layerKey, ref.globalId, ref.collectionId)
+      InsertedCopy.firstFeature(json.parseToJsonElement(text))?.toString()
+    } catch (e: kotlinx.coroutines.CancellationException) {
+      throw e
+    } catch (e: Throwable) {
+      null
+    }
   }
 
   /** Queue an update of [ref]'s feature: just the values that changed, and a new geometry when it moved. */
@@ -73,6 +97,32 @@ class FeatureLoader(private val app: FieldApplication) {
         portal = loaded.account.portal,
       ),
     )
+  }
+
+  /**
+   * Take back a related record this phone added under a feature that is being deleted and has not sent: its
+   * queued insert and the delete cancel out, and its photos go with it.
+   */
+  suspend fun dropUnsentChild(collectionId: String, link: org.gratisgis.field.feature.sync.RelatedLink, globalId: String, account: AccountScope) {
+    val layer = app.db.layers().get(collectionId, link.dataLayerId, link.childLayerKey) ?: return
+    val result = FeatureQueue(app.db, app.engine.await()).enqueue(
+      FeatureEdit(
+        collectionId = collectionId,
+        op = "delete",
+        dataLayerId = link.dataLayerId,
+        layerKey = link.childLayerKey,
+        globalId = globalId,
+        geometry = null,
+        properties = null,
+        schemaHash = layer.schemaHash,
+        ownerUserId = account.userId,
+        baseObservationId = null,
+        portal = account.portal,
+      ),
+    )
+    if (result is org.gratisgis.field.feature.sync.EnqueueResult.Annihilated) {
+      runCatching { app.blobStore.deleteForFeature(account, collectionId, link.dataLayerId, link.childLayerKey, globalId) }
+    }
   }
 
   suspend fun queueDelete(ref: FeatureRef, loaded: LoadedFeature) {

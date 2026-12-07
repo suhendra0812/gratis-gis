@@ -225,7 +225,7 @@ export class AdminUsersController {
       .filter((u): u is string => typeof u === 'string');
     const local = usernames.length
       ? await this.prisma.user.findMany({
-          where: { username: { in: usernames } },
+          where: { username: { in: usernames }, orgId: me.orgId },
           select: {
             id: true,
             username: true,
@@ -323,7 +323,7 @@ export class AdminUsersController {
     });
     const local = kcUser.username
       ? await this.prisma.user.findFirst({
-          where: { username: kcUser.username },
+          where: { username: kcUser.username, orgId: me.orgId },
           select: { orgId: true },
         })
       : null;
@@ -487,7 +487,7 @@ export class AdminUsersController {
       const kcUser = await this.kc.getUser(id);
       if (!kcUser?.username) throw new NotFoundException('User not found');
       const localUser = await this.prisma.user.findFirst({
-        where: { username: kcUser.username },
+        where: { username: kcUser.username, orgId: me.orgId },
         select: { id: true, orgRole: true, orgId: true },
       });
       const targetRole = dto.orgRole ?? localUser?.orgRole;
@@ -826,7 +826,7 @@ export class AdminUsersController {
     const kcUser = await this.kc.getUser(id).catch(() => null);
     if (!kcUser?.username) throw new NotFoundException('User not found');
     const target = await this.prisma.user.findFirst({
-      where: { username: kcUser.username },
+      where: { username: kcUser.username, orgId: me.orgId },
       select: {
         id: true,
         username: true,
@@ -1113,7 +1113,7 @@ export class AdminUsersController {
       throw new NotFoundException('User not found');
     }
     const localUser = await this.prisma.user.findFirst({
-      where: { username: kcUser.username },
+      where: { username: kcUser.username, orgId: me.orgId },
       select: {
         id: true,
         orgId: true,
@@ -1305,6 +1305,10 @@ function inCallerOrg(
   kcUser: KeycloakUserRep,
   localOrgId: string | null | undefined,
 ): boolean {
+  // Hosting many organizations: the Keycloak `org` attribute is not
+  // trusted on its own. A person with no member row in the caller's
+  // organization is not in it, whatever the attribute says.
+  if (isMultiTenant() && localOrgId == null) return false;
   const kcOrg = keycloakOrgAttribute(kcUser);
   const kcMatches = keycloakAccountInOrg(kcUser, me);
   const kcConflicts = kcOrg !== undefined && !kcMatches;

@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.Switch
 import androidx.compose.ui.semantics.Role
@@ -22,6 +24,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -47,6 +50,7 @@ import kotlinx.coroutines.withContext
 import org.gratisgis.field.core.design.Contour
 import org.gratisgis.field.core.design.ContourMono
 import org.gratisgis.field.core.design.Spacing
+import org.gratisgis.field.core.design.ThemeMode
 import java.time.Instant
 
 /** The numbers behind the storage card, read from Room. */
@@ -89,6 +93,16 @@ fun AccountScreen(
   modifier: Modifier = Modifier,
   leftHanded: Boolean = false,
   onLeftHandedChange: ((Boolean) -> Unit)? = null,
+  themeMode: ThemeMode = ThemeMode.System,
+  onThemeModeChange: ((ThemeMode) -> Unit)? = null,
+  keepScreenOn: Boolean = false,
+  onKeepScreenOnChange: ((Boolean) -> Unit)? = null,
+  snapToFeatures: Boolean = true,
+  onSnapToFeaturesChange: ((Boolean) -> Unit)? = null,
+  gpsRequiredM: Double? = null,
+  onGpsRequiredMChange: ((Double?) -> Unit)? = null,
+  saveToGallery: Boolean = false,
+  onSaveToGalleryChange: ((Boolean) -> Unit)? = null,
 ) {
   val scope = rememberCoroutineScope()
   val name = environment.signedInName()
@@ -131,27 +145,80 @@ fun AccountScreen(
       }
     }
 
-    if (onLeftHandedChange != null) {
-      Card(Modifier.fillMaxWidth()) {
-        Row(
-          Modifier
-            .fillMaxWidth()
-            .heightIn(min = 56.dp)
-            .toggleable(value = leftHanded, role = Role.Switch, onValueChange = onLeftHandedChange)
-            .padding(Spacing.s12)
-            .testTag("account.left_handed"),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(Spacing.s12),
-        ) {
-          Column(Modifier.weight(1f)) {
-            Text(stringResource(R.string.account_left_handed), style = MaterialTheme.typography.titleSmall)
-            Text(
+    if (onLeftHandedChange != null || onThemeModeChange != null || onKeepScreenOnChange != null || onSnapToFeaturesChange != null || onGpsRequiredMChange != null) {
+      Card(Modifier.fillMaxWidth().testTag("account.preferences")) {
+        Column(Modifier.padding(vertical = Spacing.s8)) {
+          Text(
+            stringResource(R.string.account_prefs_title),
+            style = MaterialTheme.typography.titleSmall,
+            modifier = Modifier.padding(horizontal = Spacing.s12, vertical = Spacing.s8),
+          )
+          if (onThemeModeChange != null) {
+            Column(Modifier.padding(horizontal = Spacing.s12, vertical = Spacing.s8).selectableGroup().testTag("account.theme")) {
+              Text(stringResource(R.string.account_theme), style = MaterialTheme.typography.bodyLarge)
+              Row(Modifier.fillMaxWidth().padding(top = Spacing.s8), horizontalArrangement = Arrangement.spacedBy(Spacing.s8)) {
+                ThemeMode.entries.forEach { mode ->
+                  val label = when (mode) {
+                    ThemeMode.System -> stringResource(R.string.account_theme_system)
+                    ThemeMode.Light -> stringResource(R.string.account_theme_light)
+                    ThemeMode.Dark -> stringResource(R.string.account_theme_dark)
+                  }
+                  val chosen = mode == themeMode
+                  Box(
+                    Modifier
+                      .weight(1f)
+                      .heightIn(min = 56.dp)
+                      .clip(MaterialTheme.shapes.medium)
+                      .background(if (chosen) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant)
+                      .selectable(selected = chosen, role = Role.RadioButton, onClick = { onThemeModeChange(mode) })
+                      .testTag("account.theme.${mode.name}"),
+                    contentAlignment = Alignment.Center,
+                  ) {
+                    Text(label, style = MaterialTheme.typography.titleSmall)
+                  }
+                }
+              }
+            }
+          }
+          if (onLeftHandedChange != null) {
+            PreferenceSwitch(
+              stringResource(R.string.account_left_handed),
               stringResource(R.string.account_left_handed_hint),
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
+              leftHanded,
+              onLeftHandedChange,
+              "account.left_handed",
             )
           }
-          Switch(checked = leftHanded, onCheckedChange = null)
+          if (onSnapToFeaturesChange != null) {
+            PreferenceSwitch(
+              stringResource(R.string.account_snap),
+              stringResource(R.string.account_snap_hint),
+              snapToFeatures,
+              onSnapToFeaturesChange,
+              "account.snap",
+            )
+          }
+          if (onGpsRequiredMChange != null) {
+            GpsRequiredField(gpsRequiredM, onGpsRequiredMChange)
+          }
+          if (onSaveToGalleryChange != null) {
+            PreferenceSwitch(
+              stringResource(R.string.account_save_gallery),
+              stringResource(R.string.account_save_gallery_hint),
+              saveToGallery,
+              onSaveToGalleryChange,
+              "account.save_gallery",
+            )
+          }
+          if (onKeepScreenOnChange != null) {
+            PreferenceSwitch(
+              stringResource(R.string.account_keep_awake),
+              stringResource(R.string.account_keep_awake_hint),
+              keepScreenOn,
+              onKeepScreenOnChange,
+              "account.keep_awake",
+            )
+          }
         }
       }
     }
@@ -214,6 +281,26 @@ fun AccountScreen(
       enabled = name != null,
       modifier = Modifier.fillMaxWidth().testTag("account.sign_out"),
     ) { Text(stringResource(R.string.account_sign_out), color = MaterialTheme.colorScheme.error) }
+  }
+}
+
+@Composable
+private fun PreferenceSwitch(title: String, hint: String, value: Boolean, onChange: (Boolean) -> Unit, tag: String) {
+  Row(
+    Modifier
+      .fillMaxWidth()
+      .heightIn(min = 56.dp)
+      .toggleable(value = value, role = Role.Switch, onValueChange = onChange)
+      .padding(horizontal = Spacing.s12, vertical = Spacing.s8)
+      .testTag(tag),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(Spacing.s12),
+  ) {
+    Column(Modifier.weight(1f)) {
+      Text(title, style = MaterialTheme.typography.bodyLarge)
+      Text(hint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    Switch(checked = value, onCheckedChange = null)
   }
 }
 
@@ -310,3 +397,45 @@ private fun Legend(color: Color, label: String, size: String, tag: String) {
     Text(size, style = ContourMono)
   }
 }
+
+/** The device's own, stricter GPS accuracy in metres: empty for none. The collection's requirement can only be tightened by it. */
+@Composable
+private fun GpsRequiredField(valueM: Double?, onChange: (Double?) -> Unit) {
+  var text by remember { mutableStateOf(valueM?.let { formatRequired(it) }.orEmpty()) }
+  val parsed = text.trim().replace(',', '.').toDoubleOrNull()
+  val invalid = text.isNotBlank() && (parsed == null || parsed < GPS_MIN_M || parsed > GPS_MAX_M)
+  Column(Modifier.padding(horizontal = Spacing.s12, vertical = Spacing.s8), verticalArrangement = Arrangement.spacedBy(Spacing.s4)) {
+    Text(stringResource(R.string.account_gps_required), style = MaterialTheme.typography.bodyLarge)
+    Text(
+      stringResource(R.string.account_gps_required_hint),
+      style = MaterialTheme.typography.bodySmall,
+      color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    OutlinedTextField(
+      value = text,
+      onValueChange = { v ->
+        text = v
+        val n = v.trim().replace(',', '.').toDoubleOrNull()
+        when {
+          v.isBlank() -> onChange(null)
+          n != null && n >= GPS_MIN_M && n <= GPS_MAX_M -> onChange(n)
+        }
+      },
+      singleLine = true,
+      isError = invalid,
+      suffix = { Text("m") },
+      supportingText = if (invalid) {
+        { Text(stringResource(R.string.account_gps_required_invalid, formatRequired(GPS_MIN_M), formatRequired(GPS_MAX_M))) }
+      } else {
+        null
+      },
+      keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal),
+      modifier = Modifier.fillMaxWidth().testTag("account.gps_required"),
+    )
+  }
+}
+
+private const val GPS_MIN_M = 0.1
+private const val GPS_MAX_M = 1000.0
+
+private fun formatRequired(m: Double): String = if (m == m.toLong().toDouble()) m.toLong().toString() else m.toString()

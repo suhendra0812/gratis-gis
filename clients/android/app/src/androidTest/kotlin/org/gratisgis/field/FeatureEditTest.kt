@@ -3,13 +3,18 @@ package org.gratisgis.field
 
 import android.Manifest
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -67,6 +72,7 @@ class FeatureEditTest {
 
   @After
   fun tearDown() {
+    portal.existingAttachments = 0
     scenario?.close()
     app.useLocationSource(null)
     app.connectivity.setOverride(null)
@@ -133,6 +139,17 @@ class FeatureEditTest {
     assertTrue(patch.body!!.contains("obs-feat-point-1"))
     assertTrue(patch.body!!.contains("Pool A renamed"))
     assertTrue(queue().isEmpty())
+  }
+
+  @Test
+  fun editIsAFullFingerHighAndDeleteIsApartBelowIt() {
+    openMap()
+    tapFirstPoint()
+    flow.waitForTag("feature.edit")
+    val edit = compose.onNodeWithTag("feature.edit").getBoundsInRoot()
+    val delete = compose.onNodeWithTag("feature.delete").getBoundsInRoot()
+    assertTrue("Edit is at least 56dp tall, was ${edit.bottom - edit.top}", edit.bottom - edit.top >= 56.dp)
+    assertTrue("Delete sits below Edit, not beside it", delete.top >= edit.bottom)
   }
 
   @Test
@@ -216,6 +233,148 @@ class FeatureEditTest {
     for (put in portal.requests.filter { it.method == "PUT" }) assertNull(put.authorization)
     assertTrue(portal.requests.last { it.method == "PATCH" }.body!!.contains("fixture/1"))
     assertTrue("the photo file is gone once the update landed", runBlocking(Dispatchers.IO) { app.db.blobs().all() }.isEmpty())
+  }
+
+  @Test
+  fun photosAddedToAnExistingRecordGoUpAsAttachmentsWithNoPatch() {
+    openMap(FieldFlow.NO_PHOTO_FORM)
+    tapFirstPoint()
+    flow.tap("feature.edit")
+    flow.waitForTag("feature.edit.form")
+    flow.takePhoto("_attachments")
+    compose.onNodeWithTag("form.submit").performClick()
+    flow.waitFor(what = "the photo released") {
+      runBlocking(Dispatchers.IO) { app.db.blobs().all() }.singleOrNull()?.state == BlobStates.PENDING
+    }
+    val held = runBlocking(Dispatchers.IO) { app.db.blobs().all() }.single()
+    assertNull("a record photo belongs to no question", held.fieldKey)
+    assertTrue("a photo alone changes no property, so no update is queued", queue().none { it.op == "update" })
+
+    app.connectivity.setOverride(null)
+    drain()
+    assertTrue("sent as an attachment of the existing feature", portal.requestsTo("/features/feat-point-1/attachments").isNotEmpty())
+    assertTrue(portal.requests.none { it.method == "PATCH" })
+    assertTrue(runBlocking(Dispatchers.IO) { app.db.blobs().all() }.isEmpty())
+  }
+
+  @Test
+  fun theEditPhotosSectionCountsThePhotosTheRecordAlreadyHasOnTheServer() {
+    portal.existingAttachments = 3
+    openMap(FieldFlow.NO_PHOTO_FORM)
+    // The count needs the portal, as it does on a phone with signal.
+    app.connectivity.setOverride(true)
+    tapFirstPoint()
+    flow.tap("feature.edit")
+    flow.waitForTag("feature.edit.form")
+    flow.waitForTag("form.attachments.existing")
+    compose.onNodeWithTag("form.attachments.existing").assertTextContains("3", substring = true)
+    assertTrue("the section does not claim there are none", compose.onAllNodesWithText("No photos yet", substring = true).fetchSemanticsNodes().isEmpty())
+  }
+
+  private fun heldAttachment(): String = runBlocking(Dispatchers.IO) {
+    val id = java.util.UUID.randomUUID().toString()
+    val file = app.blobStore.newFile(scope, id).also { it.writeBytes(ByteArray(64)) }
+    app.blobStore.insert(
+      org.gratisgis.field.core.database.BlobEntity(
+        id = id, collectionId = ids.COLLECTION, dataLayerId = ids.DATA_LAYER, layerKey = "points", globalId = "feat-point-1",
+        fieldKey = null, fileName = "held.jpg", mimeType = "image/jpeg", sizeBytes = file.length(), filePath = file.absolutePath,
+        capturedAt = "2026-12-05T10:00:00Z", ownerUserId = FixtureTokens.SUBJECT, portal = scope.portal,
+        state = BlobStates.HELD, retryCount = 0, lastAttemptAt = null, storageKey = null, storageUrl = null, failureJson = null, storedAt = null,
+      ),
+    )
+    id
+  }
+
+  private fun openEditModel(restored: String?): org.gratisgis.field.ui.details.FeatureEditViewModel {
+    lateinit var vm: org.gratisgis.field.ui.details.FeatureEditViewModel
+    InstrumentationRegistry.getInstrumentation().runOnMainSync {
+      vm = org.gratisgis.field.ui.details.FeatureEditViewModel(
+        app,
+        org.gratisgis.field.ui.details.FeatureRef(ids.COLLECTION, ids.DATA_LAYER, "points", "feat-point-1"),
+        restored,
+      )
+    }
+    flow.waitFor(what = "the edit form to load") { !vm.state.value.busy && vm.state.value.model != null }
+    return vm
+  }
+
+  @Test
+  fun anEditRestoredAfterAKillComesBackWithItsAnswersAndKeepsItsPhoto() {
+    openMap(FieldFlow.NO_PHOTO_FORM)
+    val held = heldAttachment()
+    val saved = """{"answers":{"name":"Typed before the kill"},"photos":{},"attachments":["$held"]}"""
+
+    val vm = openEditModel(saved)
+
+    assertEquals("Typed before the kill", vm.state.value.snapshot.response["name"]!!.jsonPrimitive.content)
+    assertTrue("a restored edit counts as touched", vm.isDirty())
+    assertEquals(listOf(held), vm.state.value.attachments)
+    assertTrue("the photo taken in the edit is kept", runBlocking(Dispatchers.IO) { app.db.blobs().get(held) } != null)
+  }
+
+  @Test
+  fun anEditOpenedFreshDropsAPhotoLeftByAnEditThatWasNeverSaved() {
+    openMap(FieldFlow.NO_PHOTO_FORM)
+    val held = heldAttachment()
+
+    val vm = openEditModel(null)
+
+    assertTrue(!vm.isDirty())
+    assertNull(runBlocking(Dispatchers.IO) { app.db.blobs().get(held) })
+  }
+
+  @Test
+  fun leavingAnEditWithoutSavingDropsTheRecordPhotosTakenInIt() {
+    openMap(FieldFlow.NO_PHOTO_FORM)
+    tapFirstPoint()
+    flow.tap("feature.edit")
+    flow.waitForTag("feature.edit.form")
+    flow.takePhoto("_attachments")
+    assertEquals(1, runBlocking(Dispatchers.IO) { app.db.blobs().all() }.size)
+    flow.tap("form.back")
+    // A touched form asks before it throws the work away.
+    flow.waitForTag("edit.discard.dialog")
+    flow.tap("edit.discard.confirm")
+    flow.waitFor(what = "the photo dropped") { runBlocking(Dispatchers.IO) { app.db.blobs().all() }.isEmpty() }
+  }
+
+  @Test
+  fun backFromATouchedEditAsksAndKeepEditingKeepsTheWork() {
+    openMap(FieldFlow.NO_PHOTO_FORM)
+    tapFirstPoint()
+    flow.tap("feature.edit")
+    flow.waitForTag("feature.edit.form")
+    flow.takePhoto("_attachments")
+    flow.tap("form.back")
+    flow.waitForTag("edit.discard.dialog")
+    flow.tap("edit.discard.cancel")
+    flow.waitForTag("feature.edit.form")
+    assertEquals("the photo is still there", 1, runBlocking(Dispatchers.IO) { app.db.blobs().all() }.size)
+  }
+
+  @Test
+  fun backFromAnUntouchedEditLeavesWithoutAsking() {
+    openMap(FieldFlow.NO_PHOTO_FORM)
+    tapFirstPoint()
+    flow.tap("feature.edit")
+    flow.waitForTag("feature.edit.form")
+    flow.tap("form.back")
+    flow.waitForTag("feature.details")
+    assertTrue(compose.onAllNodesWithTag("edit.discard.dialog").fetchSemanticsNodes().isEmpty())
+  }
+
+  @Test
+  fun clearingAValueQueuesAnUpdateThatBlanksItAndTheDrainSendsTheNull() {
+    openMap(FieldFlow.NO_PHOTO_FORM)
+    tapFirstPoint()
+    editName("")
+    flow.waitFor(what = "the queued update") { queue().any { it.op == "update" } }
+    val row = queue().single { it.op == "update" }
+    val props = Json.parseToJsonElement(row.propertiesJson!!).jsonObject
+    assertTrue("name is sent as an explicit null", props["name"] is kotlinx.serialization.json.JsonNull)
+    app.connectivity.setOverride(null)
+    assertEquals(1, drain().synced)
+    assertTrue(portal.requests.last { it.method == "PATCH" }.body!!.contains("\"name\":null"))
   }
 
   @Test

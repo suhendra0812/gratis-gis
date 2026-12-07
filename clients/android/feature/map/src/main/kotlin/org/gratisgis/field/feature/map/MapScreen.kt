@@ -1,6 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package org.gratisgis.field.feature.map
 
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.runtime.produceState
+import androidx.compose.material3.TabRow
+import androidx.compose.material3.Tab
+import androidx.compose.foundation.layout.height
 import android.graphics.PointF
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
@@ -25,6 +34,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -46,11 +56,20 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Switch
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import kotlinx.coroutines.launch
 import androidx.compose.ui.text.style.TextOverflow
 import org.gratisgis.field.core.design.Contour
 import org.gratisgis.field.core.design.FieldHeader
@@ -80,6 +99,7 @@ import org.maplibre.android.maps.MapView
  * @param online whether the device has a network; with a prepared package under
  *   the view the package wins either way, see [chooseBasemap].
  * @param preferredCollectionId opened first when it is downloaded.
+ * @param requestedCollectionId switch to this collection once it is in the list.
  * @param controller handle for the capture flow; see [MapController].
  * @param onIdentify a tap landed on a feature. M3 opens the details screen from it.
  * @param onLocate the locate button was pressed. M2 starts watching the fix.
@@ -94,6 +114,8 @@ fun MapScreen(
   online: Boolean,
   modifier: Modifier = Modifier,
   preferredCollectionId: String? = null,
+  /** Switch to this collection (once it is in the list), as when a saved shape belongs to another one. */
+  requestedCollectionId: String? = null,
   controller: MapController = remember { MapController() },
   onIdentify: (IdentifiedFeature) -> Unit = {},
   onLocate: () -> Unit = {},
@@ -107,12 +129,31 @@ fun MapScreen(
   bottomObstruction: Dp = 0.dp,
   /** Opens the app's More menu. The header shows its button only when this is set. */
   onMore: (() -> Unit)? = null,
+  /** The + and - buttons. Shown only when an accessibility service is on, since everyone else pinches. */
+  zoomButtons: Boolean = MapTestHooks.zoomButtons ?: rememberAssistiveTechOn(),
+  /** True while a card is open under the header (Navigate), which the top-right zoom buttons would run into. */
+  hideZoomButtons: Boolean = false,
 ) {
   var collections by remember { mutableStateOf<List<MapCollection>?>(null) }
   var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
   var content by remember { mutableStateOf<MapContent?>(null) }
   // The selected collection is one the portal draws, and it could not be loaded.
   var onlineLoadFailed by remember { mutableStateOf(false) }
+  // A collection that is not on the phone is live. A downloaded one opens on its copy (it shows unsent edits and
+  // opens at once); the pill at the top flips it to live and back.
+  var viewLive by rememberSaveable(selectedId) { mutableStateOf(false) }
+  // The connection was lost on this visit and the map moved to the copy on the phone. When it returns the map
+  // stays on the copy (never jumps mid-edit) and the pill offers to go back live.
+  var lostConnection by rememberSaveable(selectedId) { mutableStateOf(false) }
+  // Only a true to false change is a loss; a visit that starts offline is not one.
+  var wasOnline by remember(selectedId) { mutableStateOf(online) }
+  LaunchedEffect(online, selectedId) {
+    if (!online) {
+      viewLive = false
+      if (wasOnline) lostConnection = true
+    }
+    wasOnline = online
+  }
 
   // The downloaded collections, and while online the others, drawn from the portal.
   LaunchedEffect(repository, online) { collections = repository.pickerCollections(online) }
@@ -124,17 +165,30 @@ fun MapScreen(
         ?: list.firstOrNull()?.id
     }
   }
+  LaunchedEffect(list, requestedCollectionId) {
+    if (requestedCollectionId != null && list?.any { it.id == requestedCollectionId } == true) selectedId = requestedCollectionId
+  }
   val onCollectionChangedNow by rememberUpdatedState(onCollectionChanged)
   LaunchedEffect(selectedId) { onCollectionChangedNow(selectedId) }
   // Reload when the collection changes and when the network comes or goes:
   // the web map's order and basemap are only fetched while online.
-  LaunchedEffect(selectedId, online, list) {
+  LaunchedEffect(selectedId, online, list, viewLive) {
     val id = selectedId
     val entry = list?.firstOrNull { it.id == id }
     onlineLoadFailed = false
     content = when {
       id == null -> null
-      entry != null && !entry.downloaded -> repository.loadOnline(id).also { onlineLoadFailed = it == null }
+      entry != null && (!entry.downloaded || (viewLive && online)) -> {
+        val live = repository.loadOnline(id)
+        if (live == null && entry.downloaded) {
+          // The portal did not answer: stay on the copy on this phone.
+          viewLive = false
+          repository.load(id)
+        } else {
+          onlineLoadFailed = live == null
+          live
+        }
+      }
       else -> repository.load(id)
     }
   }
@@ -169,12 +223,16 @@ fun MapScreen(
         onIdentify = onIdentify,
         onLocate = onLocate,
         onOpenCollection = onOpenCollection,
+        viewingLive = viewLive,
+        lostConnection = lostConnection,
+        onViewLive = { viewLive = it; if (it) lostConnection = false },
         onBack = onBack,
         headerActions = headerActions,
         offlineInActions = offlineInActions,
         bottomObstruction = bottomObstruction,
         onMore = onMore,
         repository = repository,
+        zoomButtons = zoomButtons && !hideZoomButtons,
       )
     }
   }
@@ -190,12 +248,16 @@ private fun MapContentView(
   onIdentify: (IdentifiedFeature) -> Unit,
   onLocate: () -> Unit,
   onOpenCollection: (String) -> Unit,
+  viewingLive: Boolean,
+  lostConnection: Boolean,
+  onViewLive: (Boolean) -> Unit,
   onBack: (() -> Unit)?,
   headerActions: @Composable RowScope.(compact: Boolean) -> Unit,
   offlineInActions: Boolean,
   bottomObstruction: Dp,
   onMore: (() -> Unit)?,
   repository: MapRepository,
+  zoomButtons: Boolean,
 ) {
   val context = LocalContext.current
   val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -213,6 +275,14 @@ private fun MapContentView(
     mutableStateOf(content.bounds?.takeIf { it.size == 4 }?.let { LatLon((it[1] + it[3]) / 2, (it[0] + it[2]) / 2) })
   }
   var bearing by remember { mutableStateOf(0.0) }
+  // Where the camera was, kept with the screen's saved state: a screen pushed over the map (the camera)
+  // takes the map out of composition, and it must come back to the same place, also after the process
+  // was killed. Tied to the collection it was for, so another collection frames its own data.
+  var savedCamera by rememberSaveable { mutableStateOf<List<Double>?>(null) }
+  var savedCameraFor by rememberSaveable { mutableStateOf<String?>(null) }
+  val collectionIdNow by rememberUpdatedState(content.collectionId)
+  // False until the camera was put where it belongs, so the map's first, default position is not saved.
+  val cameraReady = remember { booleanArrayOf(false) }
   val onIdentifyNow by rememberUpdatedState(onIdentify)
   val density = LocalDensity.current
   // Scale, logo and attribution sit in the corner opposite the thumb stack, so the thumb never covers them.
@@ -256,6 +326,8 @@ private fun MapContentView(
   DisposableEffect(mapView) {
     mapView.getMapAsync { m ->
       controller.map = m
+      // Past this the basemap has nothing more to show and the map reads as blank.
+      m.setMaxZoomPreference(MapController.MAX_ZOOM)
       controller.view = mapView
       m.uiSettings.isCompassEnabled = false
       m.uiSettings.isRotateGesturesEnabled = true
@@ -265,9 +337,18 @@ private fun MapContentView(
         center = latLon
         controller.cameraMoved(latLon, m.cameraPosition.bearing, m.cameraPosition.zoom)
         bearing = m.cameraPosition.bearing
+        if (cameraReady[0] && latLon != null) {
+          savedCamera = listOf(latLon.lat, latLon.lon, m.cameraPosition.zoom, m.cameraPosition.bearing)
+          savedCameraFor = collectionIdNow
+        }
       }
       m.addOnCameraMoveListener { bearing = m.cameraPosition.bearing }
       m.addOnMapClickListener { latLng ->
+        // Placing with the crosshair: a tap brings that spot under it. Pans and pinches never reach here.
+        if (controller.tapToPlace) {
+          controller.panTo(latLng)
+          return@addOnMapClickListener true
+        }
         val point: PointF = m.projection.toScreenLocation(latLng)
         val hit = controller.identifyAt(point, with(density) { 22.dp.toPx() })
         if (hit != null) {
@@ -292,15 +373,42 @@ private fun MapContentView(
   controller.visible.clear()
   controller.visible.addAll(content.layers.filter { visibility[it.id] ?: it.visible }.map { it.id })
 
-  val choice = remember(online, content, center) {
-    chooseBasemap(online, content.packages, center, content.onlineBasemap)
+  // The basemap picked in the layers sheet, for this visit only (the web app does the same). Null follows the map's own.
+  var pickedBasemapId by rememberSaveable(content.collectionId) { mutableStateOf<String?>(null) }
+  // The library is read once the map is showing, so opening the map never waits on it. Until then, the cached list.
+  var freshOptions by remember(content.collectionId) { mutableStateOf<List<BasemapOption>?>(null) }
+  LaunchedEffect(content.mapId, online) {
+    val id = content.mapId
+    if (online && id != null) repository.refreshBasemapOptions(id)?.let { freshOptions = it }
+  }
+  val basemapOptions = freshOptions ?: content.basemapOptions
+  val picked = basemapOptions.firstOrNull { it.id == pickedBasemapId && it.id != content.onlineBasemapId }
+  val choice = remember(online, content, center, picked) {
+    chooseBasemap(online, content.packages, center, content.onlineBasemap, picked?.basemap)
   }
 
   // Frame the data once per collection, before the first style so the
   // basemap choice above is made for the right place.
   LaunchedEffect(map, content.collectionId) {
     val m = map ?: return@LaunchedEffect
-    val b = content.bounds?.takeIf { it.size == 4 } ?: return@LaunchedEffect
+    cameraReady[0] = false
+    val saved = savedCamera?.takeIf { it.size == 4 && savedCameraFor == content.collectionId }
+    if (saved != null) {
+      // Coming back to a map that was already framed (from the camera): the same place, not the whole collection.
+      m.moveCamera(
+        CameraUpdateFactory.newCameraPosition(
+          org.maplibre.android.camera.CameraPosition.Builder()
+            .target(LatLng(saved[0], saved[1])).zoom(saved[2]).bearing(saved[3]).build(),
+        ),
+      )
+      cameraReady[0] = true
+      return@LaunchedEffect
+    }
+    val b = content.bounds?.takeIf { it.size == 4 }
+    if (b == null) {
+      cameraReady[0] = true
+      return@LaunchedEffect
+    }
     val bounds = LatLngBounds.Builder()
       .include(LatLng(b[1], b[0]))
       .include(LatLng(b[3], b[2]))
@@ -317,6 +425,7 @@ private fun MapContentView(
     } else {
       m.moveCamera(CameraUpdateFactory.newLatLngZoom(LatLng(b[1], b[0]), 14.0))
     }
+    cameraReady[0] = true
   }
 
   LaunchedEffect(map, choice, content.collectionId, content.layers) {
@@ -337,7 +446,7 @@ private fun MapContentView(
     val style = controller.style ?: return@LaunchedEffect
     content.layers.forEach { spec ->
       val shown = visibility[spec.id] ?: spec.visible
-      spec.styleLayerIds.forEach { id ->
+      spec.tiledStyleLayerIds.forEach { id ->
         style.getLayer(id)?.setProperties(
           org.maplibre.android.style.layers.PropertyFactory.visibility(
             if (shown) org.maplibre.android.style.layers.Property.VISIBLE else org.maplibre.android.style.layers.Property.NONE,
@@ -347,13 +456,17 @@ private fun MapContentView(
     }
   }
 
+  val openedAt = remember(content) { java.time.Instant.now() }
   LaunchedEffect(content.collectionId, controller) {
     controller.refreshRequests.collect { (dataLayerId, layerKey) ->
       val spec = content.layers.firstOrNull { it.dataLayerId == dataLayerId && it.layerKey == layerKey }
         ?: return@collect
-      val geoJson = repository.layerGeoJson(content.collectionId, spec)
+      val tiled = content.vectorTiles[spec.id] != null
+      val geoJson = if (tiled) repository.liveOverlayGeoJson(content.collectionId, spec, openedAt) else repository.layerGeoJson(content.collectionId, spec)
       kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
-        (controller.style?.getSource(spec.sourceId) as? org.maplibre.android.style.sources.GeoJsonSource)
+        // A tiled layer's own source is the portal's tiles; what this phone sent goes in the overlay over them.
+        val sourceId = if (tiled) spec.overlaySourceId else spec.sourceId
+        (controller.style?.getSource(sourceId) as? org.maplibre.android.style.sources.GeoJsonSource)
           ?.setGeoJson(geoJson)
       }
     }
@@ -377,18 +490,60 @@ private fun MapContentView(
       modifier = Modifier.align(Alignment.TopCenter),
     )
 
-    if (content.onlineOnly) {
-      OnlineOnlyNotice(
-        onOpen = { onOpenCollection(content.collectionId) },
-        // Above the thumb stack (Add, Locate, Layers), which would otherwise cover its button.
-        modifier = Modifier.align(Alignment.BottomCenter).padding(start = Spacing.s12, end = Spacing.s12, bottom = ThumbStackTop + Spacing.s8),
+    // Live or offline copy, under the location pill. Tapping a live collection that is not on this phone
+    // opens its page, where the download (and its progress) lives; a downloaded one flips between the two views.
+    val downloadedHere = collections.firstOrNull { it.id == content.collectionId }?.downloaded == true
+    // Offline with a copy on the phone: the map moved to the copy by itself, and the pill says so.
+    val onCopyOffline = !online && downloadedHere && !content.onlineOnly
+    if (content.onlineOnly || (downloadedHere && (online || onCopyOffline))) {
+      val live = content.onlineOnly
+      val backOnline = online && !live && lostConnection
+      val label = stringResource(
+        when {
+          live -> R.string.map_pill_live
+          backOnline -> R.string.map_pill_back_online
+          else -> R.string.map_pill_copy
+        },
+      )
+      val hint = stringResource(
+        when {
+          onCopyOffline -> R.string.map_pill_copy_lost
+          backOnline -> R.string.map_pill_back_online_hint
+          live && downloadedHere -> R.string.map_pill_live_to_copy
+          live -> R.string.map_pill_live_to_download
+          else -> R.string.map_pill_copy_to_live
+        },
+      )
+      StatusChip(
+        label = label,
+        tone = when {
+          live || backOnline -> FieldTone.Info
+          onCopyOffline -> FieldTone.Warn
+          else -> FieldTone.Success
+        },
+        icon = if (live) FieldIcons.cloudDownload else FieldIcons.cloudOff,
+        modifier = Modifier
+          .align(Alignment.TopCenter)
+          // One row under the location pill (its 48dp tap box), clear of the zoom column.
+          .padding(top = headerBottom() + Spacing.s8 + 48.dp)
+          .testTag(if (live) "map.online_only" else "map.copy_pill"),
+        // Nothing to switch to while offline.
+        onClick = if (onCopyOffline) null else ({
+          when {
+            live && downloadedHere -> onViewLive(false)
+            live -> onOpenCollection(content.collectionId)
+            else -> onViewLive(true)
+          }
+        }),
+        description = "$label. $hint",
       )
     }
 
     var layersOpen by remember { mutableStateOf(false) }
     val controlsTop = headerBottom() + Spacing.s8
     val hand = LocalHandedness.current
-    // The thumb stack: Layers and Locate sit just above the Add button, on the hand's side.
+    // The thumb stack: the compass, Layers and Locate sit just above the Add button, on the hand's side.
+    // The compass lives here, not at the top, so it never crowds a card (Navigate) that opens under the header.
     Column(
       Modifier
         .align(hand.stackCorner)
@@ -398,6 +553,12 @@ private fun MapContentView(
       verticalArrangement = Arrangement.spacedBy(Spacing.s8),
     ) {
       MapControl(
+        FieldIcons.compass,
+        stringResource(R.string.map_compass),
+        { controller.resetNorth() },
+        Modifier.rotate((-bearing).toFloat()).testTag("map.compass"),
+      )
+      MapControl(
         FieldIcons.layers,
         stringResource(R.string.map_layers),
         onClick = { layersOpen = true },
@@ -405,56 +566,56 @@ private fun MapContentView(
       )
       MapControl(FieldIcons.locateFixed, stringResource(R.string.map_locate), { onLocate() }, Modifier.testTag("map.locate"))
     }
+    val zoomScope = rememberCoroutineScope()
     if (layersOpen) {
-      LayersSheet(content.layers, visibility, onDismiss = { layersOpen = false })
-    }
-
-    // Zoom and compass are used rarely, so they stay at the top right, out of the thumb's way.
-    Column(
-      Modifier.align(Alignment.TopEnd).padding(top = controlsTop, end = Spacing.s12),
-      verticalArrangement = Arrangement.spacedBy(Spacing.s8),
-    ) {
-      MapControl(FieldIcons.plus, stringResource(R.string.map_zoom_in), { controller.zoomIn() }, Modifier.testTag("map.zoom_in"))
-      MapControl(FieldIcons.minus, stringResource(R.string.map_zoom_out), { controller.zoomOut() }, Modifier.testTag("map.zoom_out"))
-      MapControl(
-        FieldIcons.compass,
-        stringResource(R.string.map_compass),
-        { controller.resetNorth() },
-        Modifier.rotate((-bearing).toFloat()).testTag("map.compass"),
+      LayersSheet(
+        content.layers,
+        visibility,
+        // Only offered online: offline, the downloaded package is the basemap.
+        basemaps = if (online) basemapOptions else emptyList(),
+        currentBasemapId = picked?.id ?: content.onlineBasemapId,
+        onPickBasemap = { pickedBasemapId = it },
+        previews = repository.basemapPreviews,
+        previewCenter = controller.cameraCenter.value,
+        onZoomTo = { spec ->
+          layersOpen = false
+          zoomScope.launch {
+            // The extent is read now, not when the map opened. A layer with none has nothing to zoom to.
+            val box = content.layerBounds[spec.id] ?: repository.layerBounds(content.collectionId, spec)
+            if (box != null) {
+              visibility[spec.id] = true
+              controller.fitBounds(box)
+            }
+          }
+        },
+        onDismiss = { layersOpen = false },
       )
     }
 
+    // Zoom is by pinch; the + and - buttons are for people using TalkBack or another accessibility service.
+    if (zoomButtons) {
+      Column(
+        Modifier.align(Alignment.TopEnd).padding(top = controlsTop, end = Spacing.s12),
+        verticalArrangement = Arrangement.spacedBy(Spacing.s8),
+      ) {
+        MapControl(FieldIcons.plus, stringResource(R.string.map_zoom_in), { controller.zoomIn() }, Modifier.testTag("map.zoom_in"))
+        MapControl(FieldIcons.minus, stringResource(R.string.map_zoom_out), { controller.zoomOut() }, Modifier.testTag("map.zoom_out"))
+      }
+    }
+
     if (choice is BasemapChoice.NoBasemapHere) {
+      // Leave the thumb stack's side clear, so the notice never sits over Locate.
+      val clear = Spacing.s16 + Spacing.fab + Spacing.s12
+      val atStart = hand == org.gratisgis.field.core.design.Handedness.Right
       Surface(
-        Modifier.align(hand.ornamentCorner).padding(start = Spacing.s12, end = Spacing.s12, bottom = Spacing.s48 + Spacing.s12).testTag("map.no_basemap"),
+        Modifier.align(hand.ornamentCorner)
+          .padding(start = if (atStart) Spacing.s12 else clear, end = if (atStart) clear else Spacing.s12, bottom = Spacing.s48 + Spacing.s12)
+          .testTag("map.no_basemap"),
         shape = MaterialTheme.shapes.small,
         color = MaterialTheme.colorScheme.surface,
         tonalElevation = 2.dp,
       ) {
         Text(stringResource(R.string.map_no_basemap_here), Modifier.padding(Spacing.s12))
-      }
-    }
-  }
-}
-
-/** The collection on screen is not on the device: it is drawn from the portal and needs a connection. */
-@Composable
-private fun OnlineOnlyNotice(onOpen: () -> Unit, modifier: Modifier) {
-  Surface(
-    modifier.testTag("map.online_only"),
-    shape = MaterialTheme.shapes.small,
-    color = MaterialTheme.colorScheme.surface,
-    tonalElevation = 3.dp,
-    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-  ) {
-    Row(
-      Modifier.padding(horizontal = Spacing.s12, vertical = Spacing.s8),
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(Spacing.s8),
-    ) {
-      Text(stringResource(R.string.map_online_only_banner), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-      TextButton(onClick = onOpen, modifier = Modifier.testTag("map.online_only.open")) {
-        Text(stringResource(R.string.map_online_only_open))
       }
     }
   }
@@ -536,29 +697,160 @@ private val COMPACT_HEADER_WIDTH = 480.dp
 /** The layer list as a sheet of full-width 56dp switch rows: easy to hit with a glove. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun LayersSheet(layers: List<MapLayerSpec>, visibility: SnapshotStateMap<String, Boolean>, onDismiss: () -> Unit) {
+private fun LayersSheet(
+  layers: List<MapLayerSpec>,
+  visibility: SnapshotStateMap<String, Boolean>,
+  basemaps: List<BasemapOption>,
+  currentBasemapId: String?,
+  onPickBasemap: (String) -> Unit,
+  previews: BasemapPreviews,
+  previewCenter: LatLon?,
+  onZoomTo: (MapLayerSpec) -> Unit,
+  onDismiss: () -> Unit,
+) {
+  // One basemap is not a choice, so the Basemaps tab shows from two. With 40 layers the basemaps would
+  // be lost at the bottom of one long list, hence a tab of their own.
+  val hasBasemaps = basemaps.size >= 2
+  var tab by rememberSaveable { mutableStateOf(0) }
+  val onBasemaps = hasBasemaps && tab == 1
   ModalBottomSheet(onDismissRequest = onDismiss, containerColor = Contour.colors.surface1) {
-    Column(Modifier.padding(bottom = Spacing.s16).testTag("map.layer_list")) {
-      Text(
-        stringResource(R.string.map_layers),
-        style = MaterialTheme.typography.titleLarge,
-        modifier = Modifier.padding(horizontal = Spacing.gutter, vertical = Spacing.s8),
-      )
-      layers.forEach { spec ->
-        val shown = visibility[spec.id] ?: spec.visible
-        Row(
-          Modifier
-            .fillMaxWidth()
-            .heightIn(min = 56.dp)
-            .toggleable(value = shown, role = Role.Switch, onValueChange = { visibility[spec.id] = it })
-            .padding(horizontal = Spacing.gutter)
-            .testTag("map.layer.${spec.layerKey}"),
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          Text(spec.title, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
-          Switch(checked = shown, onCheckedChange = null)
+    Column(Modifier.padding(bottom = Spacing.s16)) {
+      if (hasBasemaps) {
+        TabRow(selectedTabIndex = tab, containerColor = Contour.colors.surface1) {
+          Tab(
+            selected = tab == 0,
+            onClick = { tab = 0 },
+            text = { Text(stringResource(R.string.map_layers), style = MaterialTheme.typography.titleMedium) },
+            modifier = Modifier.heightIn(min = 56.dp).testTag("map.tab.layers"),
+          )
+          Tab(
+            selected = tab == 1,
+            onClick = { tab = 1 },
+            text = { Text(stringResource(R.string.map_basemaps), style = MaterialTheme.typography.titleMedium) },
+            modifier = Modifier.heightIn(min = 56.dp).testTag("map.tab.basemaps"),
+          )
+        }
+      } else {
+        Text(
+          stringResource(R.string.map_layers),
+          style = MaterialTheme.typography.titleLarge,
+          modifier = Modifier.padding(horizontal = Spacing.gutter, vertical = Spacing.s8),
+        )
+      }
+      if (onBasemaps) {
+        BasemapGrid(basemaps, currentBasemapId, onPickBasemap, previews, previewCenter)
+      } else {
+        Column(Modifier.verticalScroll(rememberScrollState()).testTag("map.layer_list")) {
+          layers.forEach { spec ->
+            val shown = visibility[spec.id] ?: spec.visible
+            Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
+              // The name zooms to the layer's extent; the switch alone turns it on and off.
+              val zoomLabel = stringResource(R.string.map_layer_zoom_to, spec.title)
+              Box(
+                Modifier
+                  .weight(1f)
+                  .heightIn(min = 56.dp)
+                  .clickable(onClickLabel = zoomLabel) { onZoomTo(spec) }
+                  .padding(start = Spacing.gutter)
+                  .testTag("map.layer_zoom.${spec.layerKey}"),
+                contentAlignment = Alignment.CenterStart,
+              ) {
+                Text(spec.title, style = MaterialTheme.typography.bodyLarge)
+              }
+              Box(
+                Modifier
+                  .size(width = 72.dp, height = 56.dp)
+                  .toggleable(value = shown, role = Role.Switch, onValueChange = { visibility[spec.id] = it })
+                  .semantics { contentDescription = spec.title }
+                  .testTag("map.layer.${spec.layerKey}"),
+                contentAlignment = Alignment.Center,
+              ) {
+                Switch(checked = shown, onCheckedChange = null)
+              }
+            }
+          }
         }
       }
+    }
+  }
+}
+
+/** The basemaps as cards, two to a row: a picture of each (when it has one), its name, the chosen one ringed and ticked. */
+@Composable
+private fun BasemapGrid(
+  basemaps: List<BasemapOption>,
+  currentBasemapId: String?,
+  onPick: (String) -> Unit,
+  previews: BasemapPreviews,
+  center: LatLon?,
+) {
+  Column(
+    Modifier.verticalScroll(rememberScrollState()).selectableGroup().padding(horizontal = Spacing.gutter, vertical = Spacing.s8).testTag("map.basemap_list"),
+    verticalArrangement = Arrangement.spacedBy(Spacing.s12),
+  ) {
+    basemaps.chunked(2).forEach { pair ->
+      Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Spacing.s12)) {
+        pair.forEach { option ->
+          BasemapCard(option, option.id == currentBasemapId, { onPick(option.id) }, previews, center, Modifier.weight(1f))
+        }
+        // An odd one out keeps its column width instead of stretching across.
+        if (pair.size == 1) Spacer(Modifier.weight(1f))
+      }
+    }
+  }
+}
+
+@Composable
+private fun BasemapCard(
+  option: BasemapOption,
+  selected: Boolean,
+  onClick: () -> Unit,
+  previews: BasemapPreviews,
+  center: LatLon?,
+  modifier: Modifier,
+) {
+  val context = LocalContext.current
+  val picture by produceState<ImageBitmap?>(null, option.id, center?.lat, center?.lon) {
+    // No place yet means no picture: one made over the open ocean would be kept as that basemap's card.
+    if (center != null) value = previews.load(context, option.basemap, center.lat, center.lon)
+  }
+  val ring = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+  Surface(
+    modifier
+      .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
+      .semantics { contentDescription = option.label }
+      .testTag("map.basemap.${option.id}"),
+    shape = MaterialTheme.shapes.medium,
+    color = MaterialTheme.colorScheme.surface,
+    border = BorderStroke(if (selected) 3.dp else 1.dp, ring),
+  ) {
+    Column {
+      Box(Modifier.fillMaxWidth().height(88.dp), contentAlignment = Alignment.Center) {
+        val image = picture
+        if (image != null) {
+          // Decorative: the card's own label already names it.
+          androidx.compose.foundation.Image(image, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        } else {
+          // No picture (a vector style, or never fetched and no signal): a plain tile that still reads as a map.
+          Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
+            FieldIcon(FieldIcons.layers, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+          }
+        }
+        if (selected) {
+          Box(
+            Modifier.align(Alignment.TopEnd).padding(Spacing.s8).size(24.dp).background(MaterialTheme.colorScheme.primary, CircleShape),
+            contentAlignment = Alignment.Center,
+          ) {
+            FieldIcon(FieldIcons.check, null, tint = MaterialTheme.colorScheme.onPrimary, size = 16.dp)
+          }
+        }
+      }
+      Text(
+        option.label,
+        style = MaterialTheme.typography.bodyMedium,
+        maxLines = 2,
+        modifier = Modifier.padding(horizontal = Spacing.s12, vertical = Spacing.s8).heightIn(min = 40.dp),
+      )
     }
   }
 }
@@ -570,4 +862,8 @@ object MapTestHooks {
 
   @Volatile
   var lastIdentified: IdentifiedFeature? = null
+
+  /** Forces the zoom buttons on or off; null follows the accessibility setting. */
+  @Volatile
+  var zoomButtons: Boolean? = null
 }

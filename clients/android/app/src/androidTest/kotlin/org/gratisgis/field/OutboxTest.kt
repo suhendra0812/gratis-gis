@@ -2,6 +2,8 @@
 package org.gratisgis.field
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -20,6 +22,7 @@ import androidx.work.testing.SynchronousExecutor
 import androidx.work.testing.TestListenableWorkerBuilder
 import androidx.work.testing.WorkManagerTestInitHelper
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -65,6 +68,7 @@ class OutboxTest {
 
   @After
   fun tearDown() {
+    app.connectivity.setOverride(null)
     scenario?.close()
     app.discardHooks.clear()
     runCatching { WorkManager.getInstance(app).cancelAllWork().result.get() }
@@ -124,6 +128,19 @@ class OutboxTest {
       conflictCurrentJson = conflict,
       portal = scope.portal,
     )
+  }
+
+  @Test
+  fun everySavedEditIsAlsoRememberedForTheRecentList() {
+    fun remembered() = runBlocking(Dispatchers.IO) {
+      app.db.submissions().observeSince(FixturePortal.Ids.COLLECTION, "1970-01-01T00:00:00Z").first()
+    }
+    // The database is shared with the other tests in this class, so look at what this one adds.
+    val before = remembered().map { it.id }.toSet()
+    queueInserts(2)
+    val added = remembered().filter { it.id !in before }
+    assertEquals(2, added.size)
+    assertTrue(added.all { it.op == "insert" && it.lat == 38.3 })
   }
 
   private fun put(vararg rows: QueueEntity) = runBlocking(Dispatchers.IO) { rows.forEach { app.db.queue().upsert(it) } }
@@ -193,6 +210,8 @@ class OutboxTest {
     // The emulator screen is small, so a long list composes only what is
     // on screen: scroll to each state in turn.
     waitForTag("outbox.list")
+    // The rows arrive a moment after the screen does, so wait for the sentence rather than read it at once.
+    waitFor { runCatching { compose.onNodeWithTag("outbox.summary").assertTextContains("4 records", substring = true) }.isSuccess }
     val list = compose.onNodeWithTag("outbox.list")
     for (status in listOf("Conflict", "Failed", "Sending", "Waiting")) {
       list.performScrollToNode(hasTestTag("outbox.status.$status"))
@@ -209,6 +228,18 @@ class OutboxTest {
     compose.onNodeWithTag("nav.back").performClick()
     compose.waitUntil(20_000) { compose.onAllNodesWithTag("badge.outbox", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
     assertTrue(compose.onAllNodesWithText("4", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty())
+  }
+
+  @Test
+  fun sendAllSaysWhyItIsOffWhenThereIsNoConnection() {
+    FixtureSession.install(signedIn = true)
+    app.connectivity.setOverride(false)
+    queueInserts(2)
+    openOutbox()
+    waitFor { runCatching { compose.onNodeWithTag("outbox.why_not").assertTextContains("No connection", substring = true) }.isSuccess }
+    compose.onNodeWithTag("outbox.syncNow").assertIsNotEnabled()
+    app.connectivity.setOverride(true)
+    waitForNoTag("outbox.why_not")
   }
 
   @Test
@@ -280,7 +311,18 @@ class OutboxTest {
     FixtureSession.install(signedIn = true)
     val discarded = mutableListOf<String>()
     app.discardHooks.add { discarded += it.id }
-    put(row("r-fail", "rejected", failure = """{"code":"sync.serverRefused","params":{"serverMessage":"Not allowed."}}"""))
+    val failed = row("r-fail", "rejected", failure = """{"code":"sync.serverRefused","params":{"serverMessage":"Not allowed."}}""")
+    put(failed)
+    // The recent list remembers the save; a discarded one must not stay there as "sent".
+    val remembered = org.gratisgis.field.core.database.SubmissionEntity.idOf(failed.collectionId, failed.dataLayerId, failed.layerKey, failed.globalId)
+    runBlocking(Dispatchers.IO) {
+      app.db.submissions().upsert(
+        org.gratisgis.field.core.database.SubmissionEntity(
+          remembered, failed.collectionId, failed.dataLayerId, failed.layerKey, failed.globalId, "update", "2026-12-04T10:00:00Z",
+          ownerUserId = failed.ownerUserId, portal = failed.portal,
+        ),
+      )
+    }
     openOutbox()
 
     waitForTag("outbox.row.r-fail")
@@ -292,7 +334,56 @@ class OutboxTest {
     waitForNoTag("outbox.row.r-fail")
     assertTrue(queued().isEmpty())
     assertEquals(listOf("r-fail"), discarded)
+    assertEquals(null, runBlocking(Dispatchers.IO) { app.db.submissions().get(remembered) })
     compose.waitForIdle()
     Screenshots.captureScreen("outbox-empty")
+  }
+
+  @Test
+  fun aRefusedPhotoIsListedCountedAndCanBeDiscarded() {
+    FixtureSession.install(signedIn = true)
+    val id = UUID.randomUUID().toString()
+    val account = org.gratisgis.field.core.database.AccountScope(
+      org.gratisgis.field.core.testing.FixtureTokens.SUBJECT,
+      org.gratisgis.field.core.database.AccountScope.portalKey("${FixtureSession.portal.baseUrl}/api"),
+    )
+    // Inside the blob folder, as a real one is: the store never follows a path outside it.
+    val file = app.blobStore.newFile(account, id).also { it.writeBytes(ByteArray(64)) }
+    runBlocking(Dispatchers.IO) {
+      app.db.blobs().upsert(
+        org.gratisgis.field.core.database.BlobEntity(
+          id = id,
+          collectionId = FixturePortal.Ids.COLLECTION,
+          dataLayerId = FixturePortal.Ids.DATA_LAYER,
+          layerKey = "points",
+          globalId = "feat-point-1",
+          fieldKey = null,
+          fileName = "refused.jpg",
+          mimeType = "image/jpeg",
+          sizeBytes = file.length(),
+          filePath = file.absolutePath,
+          capturedAt = "2026-12-05T10:00:00Z",
+          ownerUserId = org.gratisgis.field.core.testing.FixtureTokens.SUBJECT,
+          portal = org.gratisgis.field.core.database.AccountScope.portalKey("${FixtureSession.portal.baseUrl}/api"),
+          state = org.gratisgis.field.core.database.BlobStates.REJECTED,
+          retryCount = 1,
+          lastAttemptAt = "2026-12-05T10:01:00Z",
+          storageKey = null,
+          storageUrl = null,
+          failureJson = """{"code":"sync.serverRefused","params":{"serverMessage":"Attachments are off."}}""",
+          storedAt = null,
+        ),
+      )
+    }
+    openOutbox()
+
+    waitForTag("outbox.photo.$id")
+    compose.onNodeWithTag("outbox.photo.reason.$id").assertTextContains("Attachments are off.", substring = true)
+    assertTrue("the summary does not say everything was sent", compose.onAllNodesWithText("Everything on this device has been sent.").fetchSemanticsNodes().isEmpty())
+    compose.onNodeWithTag("outbox.photo.discard.$id").performClick()
+    compose.onNodeWithTag("outbox.photo.discard.$id").performClick()
+    waitForNoTag("outbox.photo.$id")
+    assertTrue(runBlocking(Dispatchers.IO) { app.db.blobs().all() }.isEmpty())
+    assertTrue(!file.exists())
   }
 }

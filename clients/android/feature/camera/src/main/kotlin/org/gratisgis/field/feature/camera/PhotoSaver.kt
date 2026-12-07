@@ -22,10 +22,10 @@ import java.util.UUID
 /**
  * Turns a camera frame into a stored photo: upright, at most
  * [PhotoSizing.MAX_EDGE] on its longest side, JPEG in app-private
- * storage (never the gallery), with the position in EXIF when there is
+ * storage (the gallery too when [gallery] gives a copier, see [GalleryCopy]), with the position in EXIF when there is
  * a fix, and a `blob` row so the drain can upload it later.
  */
-class PhotoSaver(private val store: BlobStore) {
+class PhotoSaver(private val store: BlobStore, private val gallery: () -> GalleryCopy? = { null }) {
 
   suspend fun save(
     target: PhotoTarget,
@@ -34,17 +34,23 @@ class PhotoSaver(private val store: BlobStore) {
     rotationDegrees: Int,
     fix: GeoFix?,
     now: Instant = Instant.now(),
+    /** False for a photo imported from the gallery: the stamp would claim it was taken now. */
+    stamp: Boolean = target.stamp,
+    /** When the picture was taken, for its EXIF time. A gallery photo has its own. */
+    takenAt: Instant = now,
+    /** False for a photo imported from the gallery: it is already there. */
+    copyToGallery: Boolean = true,
   ): BlobEntity = withContext(Dispatchers.IO) {
     val id = UUID.randomUUID().toString()
     val upright = upright(frame, rotationDegrees)
-    val finished = if (target.stamp) stamped(upright, PhotoStamp.lines(now, fix)) else upright
+    val finished = if (stamp) stamped(upright, PhotoStamp.lines(now, fix)) else upright
     val file = store.newFile(account, id)
     try {
       FileOutputStream(file).use { out ->
         check(finished.compress(Bitmap.CompressFormat.JPEG, PhotoSizing.JPEG_QUALITY, out)) { "JPEG encode failed" }
       }
       ExifInterface(file.absolutePath).apply {
-        setAttribute(ExifInterface.TAG_DATETIME_ORIGINAL, EXIF_TIME.format(now))
+        setAttribute(ExifInterface.TAG_DATETIME_ORIGINAL, EXIF_TIME.format(takenAt))
         if (fix != null) setLatLong(fix.latitude, fix.longitude)
         saveAttributes()
       }
@@ -58,7 +64,7 @@ class PhotoSaver(private val store: BlobStore) {
       dataLayerId = target.dataLayerId,
       layerKey = target.layerKey,
       globalId = target.globalId,
-      fieldKey = target.questionKey,
+      fieldKey = target.questionKey.takeUnless { it == LAYER_ATTACHMENTS_KEY },
       fileName = "photo-${FILE_TIME.format(now)}-${id.take(4)}.jpg",
       mimeType = "image/jpeg",
       sizeBytes = file.length(),
@@ -79,6 +85,10 @@ class PhotoSaver(private val store: BlobStore) {
     } catch (t: Throwable) {
       file.delete()
       throw t
+    }
+    // After the app's own copy is safe. The gallery copy is a courtesy: no failure of it loses or blocks the photo.
+    if (copyToGallery) {
+      runCatching { gallery()?.copy(file, row.fileName, takenAt.toEpochMilli()) }
     }
     row
   }

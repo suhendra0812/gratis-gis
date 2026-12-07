@@ -33,6 +33,17 @@ interface FeatureDao {
   /** Every cached feature of one sublayer, for the map to draw. */
   @Query("SELECT * FROM feature WHERE collectionId = :collectionId AND dataLayerId = :dataLayerId AND layerKey = :layerKey")
   suspend fun forLayer(collectionId: String, dataLayerId: String, layerKey: String): List<FeatureEntity>
+  /**
+   * The cached features of one sublayer whose JSON mentions [text] anywhere (SQLite LIKE, case-insensitive
+   * for ASCII). A first cut for a related table's records under one parent: the parent's GUID is in the
+   * key column, so this leaves a handful of rows for the caller to check exactly, without reading every
+   * row of a large table into memory on each tap.
+   */
+  @Query(
+    "SELECT * FROM feature WHERE collectionId = :collectionId AND dataLayerId = :dataLayerId AND layerKey = :layerKey " +
+      "AND featureJson LIKE '%' || :text || '%' ESCAPE '\\'",
+  )
+  suspend fun forLayerMentioning(collectionId: String, dataLayerId: String, layerKey: String, text: String): List<FeatureEntity>
   @Query("SELECT COUNT(*) FROM feature WHERE collectionId = :collectionId") suspend fun countForCollection(collectionId: String): Int
   @Query("SELECT * FROM feature WHERE collectionId = :collectionId AND dataLayerId = :dataLayerId AND layerKey = :layerKey AND globalId = :globalId")
   suspend fun get(collectionId: String, dataLayerId: String, layerKey: String, globalId: String): FeatureEntity?
@@ -41,12 +52,14 @@ interface FeatureDao {
   @Query("DELETE FROM feature WHERE collectionId = :collectionId AND dataLayerId = :dataLayerId AND layerKey = :layerKey")
   suspend fun deleteForLayer(collectionId: String, dataLayerId: String, layerKey: String)
   /** After a full pull: drop the layer's rows that the pull did not
-   *  write (it stamps every row it writes with `keepCachedAt`). */
+   *  write (it stamps every row it writes with `keepCachedAt`). A row
+   *  cached after the pull began (a feature this phone sent meanwhile)
+   *  is newer than the pull's view and stays. */
   @Query(
     "DELETE FROM feature WHERE collectionId = :collectionId AND dataLayerId = :dataLayerId " +
-      "AND layerKey = :layerKey AND cachedAt != :keepCachedAt",
+      "AND layerKey = :layerKey AND cachedAt != :keepCachedAt AND julianday(cachedAt) < julianday(:pullStartedAt)",
   )
-  suspend fun deleteStaleForLayer(collectionId: String, dataLayerId: String, layerKey: String, keepCachedAt: String)
+  suspend fun deleteStaleForLayer(collectionId: String, dataLayerId: String, layerKey: String, keepCachedAt: String, pullStartedAt: String)
   /** One statement; callers go through [deleteByGlobalIds], which keeps
    *  the id list under SQLite's bind variable limit. */
   @Query(
@@ -60,6 +73,12 @@ interface FeatureDao {
     globalIds: List<String>,
   )
   @Query("DELETE FROM feature WHERE collectionId = :collectionId") suspend fun deleteForCollection(collectionId: String)
+  /** Cached copies stamped before [cutoff] (an ISO instant), except any a queue row still refers to. */
+  @Query(
+    "DELETE FROM feature WHERE collectionId = :collectionId AND julianday(cachedAt) < julianday(:cutoff) " +
+      "AND globalId NOT IN (SELECT globalId FROM queue WHERE collectionId = :collectionId)",
+  )
+  suspend fun deleteCachedBefore(collectionId: String, cutoff: String): Int
   /** The layers that have cached rows, for pruning layers the map no
    *  longer has. */
   @Query("SELECT DISTINCT dataLayerId, layerKey FROM feature WHERE collectionId = :collectionId")
@@ -122,6 +141,7 @@ interface DraftDao {
   @Query("SELECT * FROM draft WHERE id = :id") suspend fun get(id: String): DraftEntity?
   @Query("SELECT * FROM draft WHERE collectionId = :collectionId ORDER BY updatedAt DESC")
   suspend fun forCollection(collectionId: String): List<DraftEntity>
+  @Query("SELECT * FROM draft") suspend fun all(): List<DraftEntity>
   @Query("DELETE FROM draft WHERE id = :id") suspend fun delete(id: String)
 }
 
@@ -232,6 +252,7 @@ interface BlobDao {
   @Query("SELECT * FROM blob WHERE id IN (:ids)") suspend fun getAll(ids: List<String>): List<BlobEntity>
   @Query("SELECT * FROM blob WHERE id IN (:ids)") fun observeAll(ids: List<String>): Flow<List<BlobEntity>>
   @Query("SELECT * FROM blob ORDER BY capturedAt") suspend fun all(): List<BlobEntity>
+  @Query("SELECT * FROM blob") fun observeEvery(): Flow<List<BlobEntity>>
   @Query("SELECT * FROM blob WHERE collectionId = :collectionId ORDER BY capturedAt")
   suspend fun forCollection(collectionId: String): List<BlobEntity>
   @Query("SELECT * FROM blob WHERE collectionId = :collectionId AND dataLayerId = :dataLayerId AND layerKey = :layerKey AND globalId = :globalId ORDER BY capturedAt")
@@ -340,4 +361,17 @@ interface StorageDao {
   /** Photos and files waiting to upload. */
   @Query("SELECT collectionId AS collectionId, SUM(sizeBytes) AS bytes FROM blob GROUP BY collectionId")
   suspend fun blobBytes(): List<CollectionBytes>
+}
+
+@Dao
+interface SubmissionDao {
+  @Upsert suspend fun upsert(row: SubmissionEntity)
+  @Query("SELECT * FROM submission WHERE id = :id") suspend fun get(id: String): SubmissionEntity?
+  @Query("DELETE FROM submission WHERE id = :id") suspend fun delete(id: String)
+
+  /** What was saved in [collectionId] at or after [since] (ISO 8601, UTC), newest first. */
+  @Query("SELECT * FROM submission WHERE collectionId = :collectionId AND at >= :since ORDER BY at DESC")
+  fun observeSince(collectionId: String, since: String): Flow<List<SubmissionEntity>>
+
+  @Query("DELETE FROM submission WHERE at < :before") suspend fun deleteBefore(before: String): Int
 }

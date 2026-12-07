@@ -5,13 +5,21 @@
     <string name="form_no">No</string>
     <string name="form_clear">Clear</string>
     <string name="form_choose">Choose</string>
+    <string name="form_search">Search</string>
+    <string name="form_decrease">Decrease</string>
+    <string name="form_increase">Increase</string>
     <string name="form_pick_date">Pick a date</string>
     <string name="form_pick_time">Pick a time</string>
     <string name="form_required">Required</string>
     <string name="form_web_only">Fill this question on the web</string>
     <string name="form_add_photo">Add photo</string>
+    <string name="form_photo_unreadable">This picture could not be read. Try another photo.</string>
+    <string name="form_add_photo_gallery">From gallery</string>
     <string name="form_remove_photo">Remove photo</string>
     <string name="form_no_photos">No photos yet. They are kept on this device and uploaded with the record.</string>
+    <string name="form_attachments_existing">Already on this record: %1$d. New photos are added to them.</string>
+    <string name="form_attachments_none_new">Nothing new added yet.</string>
+    <string name="form_photos_section">Photos</string>
     <string name="form_photo_count">Photos: %1$d</string>
     <string name="form_submit">Submit</string>
     <string name="form_save_draft">Save draft</string>
@@ -44,4 +52,14 @@
     <string name="form_drift_review">Review answers</string>
     <string name="form_file_too_large">That file is larger than %1$s, the limit for this question.</string>
     <string name="form_change_on_web">Change this on the web</string>
+    <string name="form_discard_title">Discard this file?</string>
+    <string name="form_discard_message">It will be deleted from this device and will not be sent.</string>
+    <string name="form_discard_confirm">Discard</string>
+    <string name="form_discard_keep">Keep</string>
+    <string name="form_signature_clear_title">Clear this signature?</string>
+    <string name="form_signature_clear_message">The saved signature is deleted and has to be drawn again.</string>
+    <string name="form_entry_remove_title">Remove this entry?</string>
+    <string name="form_entry_remove_message">The entry and everything in it, photos included, is deleted from this form.</string>
+    <string name="form_date_a11y">%1$s, date: %2$s</string>
+    <string name="form_time_a11y">%1$s, time: %2$s</string>
 </resources>

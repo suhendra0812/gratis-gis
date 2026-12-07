@@ -19,9 +19,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -84,9 +87,25 @@ internal fun BlobQuestion(
   onRemove: (String) -> Unit,
   /** Draw a picture for an image file; audio and other files get their name instead. */
   showImages: Boolean,
+  /** A second way to add (the photo question's "From gallery"); null for none. */
+  secondaryText: String? = null,
+  onSecondary: () -> Unit = {},
 ) {
+  // A wet or dirty screen makes phantom touches, so a delete asks first.
+  var discarding by remember(path) { mutableStateOf<String?>(null) }
+  discarding?.let { b ->
+    ConfirmDiscardDialog(
+      title = stringResource(R.string.form_discard_title),
+      message = stringResource(R.string.form_discard_message),
+      confirmText = stringResource(R.string.form_discard_confirm),
+      confirmTag = "form.$tagKind.discard.confirm.$path",
+      keepTag = "form.$tagKind.discard.keep.$path",
+      onConfirm = { discarding = null; onRemove(b) },
+      onKeep = { discarding = null },
+    )
+  }
   Column(modifier = Modifier.testTag("form.input.$path"), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-    Text(label, style = MaterialTheme.typography.labelLarge)
+    Text(label, style = questionLabelStyle())
     if (blobIds.isEmpty()) {
       Text(emptyText, style = MaterialTheme.typography.bodySmall)
     } else {
@@ -99,7 +118,10 @@ internal fun BlobQuestion(
           for (b in blobIds) {
             Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.testTag("form.$tagKind.$path.$b")) {
               BlobThumbnail(b, blobs[b])
-              if (enabled) TextButton(onClick = { onRemove(b) }) { Text(stringResource(R.string.form_remove_photo)) }
+              if (enabled) TextButton(
+                onClick = { discarding = b },
+                modifier = Modifier.heightIn(min = 48.dp).testTag("form.$tagKind.remove.$path.$b"),
+              ) { Text(stringResource(R.string.form_remove_photo)) }
             }
           }
         }
@@ -116,13 +138,51 @@ internal fun BlobQuestion(
               style = MaterialTheme.typography.bodyMedium,
               modifier = Modifier.weight(1f),
             )
-            if (enabled) TextButton(onClick = { onRemove(b) }) { Text(stringResource(R.string.form_remove_photo)) }
+            if (enabled) TextButton(
+              onClick = { discarding = b },
+              modifier = Modifier.heightIn(min = 48.dp).testTag("form.$tagKind.remove.$path.$b"),
+            ) { Text(stringResource(R.string.form_remove_photo)) }
           }
         }
       }
     }
-    OutlinedButton(onClick = onAdd, enabled = enabled, modifier = Modifier.testTag("form.$tagKind.add.$path")) { Text(addText) }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+      OutlinedButton(onClick = onAdd, enabled = enabled, modifier = Modifier.heightIn(min = 56.dp).testTag("form.$tagKind.add.$path")) { Text(addText) }
+      if (secondaryText != null) {
+        OutlinedButton(onClick = onSecondary, enabled = enabled, modifier = Modifier.heightIn(min = 56.dp).testTag("form.$tagKind.gallery.$path")) { Text(secondaryText) }
+      }
+    }
   }
+}
+
+/** A confirm for a delete: a wet or dirty screen makes phantom touches, so nothing is lost on one tap. */
+@Composable
+internal fun ConfirmDiscardDialog(
+  title: String,
+  message: String,
+  confirmText: String,
+  confirmTag: String,
+  keepTag: String,
+  onConfirm: () -> Unit,
+  onKeep: () -> Unit,
+) {
+  AlertDialog(
+    onDismissRequest = onKeep,
+    title = { Text(title) },
+    text = { Text(message) },
+    confirmButton = {
+      TextButton(
+        onClick = onConfirm,
+        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+        modifier = Modifier.heightIn(min = 56.dp).testTag(confirmTag),
+      ) { Text(confirmText) }
+    },
+    dismissButton = {
+      TextButton(onClick = onKeep, modifier = Modifier.heightIn(min = 56.dp).testTag(keepTag)) {
+        Text(stringResource(R.string.form_discard_keep))
+      }
+    },
+  )
 }
 
 /** The picture of a stored image, or a plain tile while it loads or when it is not one. */
@@ -180,13 +240,25 @@ internal fun SignatureQuestion(
   onSave: (ByteArray) -> Unit,
   onRemove: (String) -> Unit,
 ) {
+  var clearing by remember(path) { mutableStateOf(false) }
+  if (clearing) {
+    ConfirmDiscardDialog(
+      title = stringResource(R.string.form_signature_clear_title),
+      message = stringResource(R.string.form_signature_clear_message),
+      confirmText = stringResource(R.string.form_clear),
+      confirmTag = "form.sign.clear.confirm.$path",
+      keepTag = "form.sign.clear.keep.$path",
+      onConfirm = { clearing = false; blobIds.firstOrNull()?.let(onRemove) },
+      onKeep = { clearing = false },
+    )
+  }
   Column(modifier = Modifier.testTag("form.input.$path"), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-    Text(label, style = MaterialTheme.typography.labelLarge)
+    Text(label, style = questionLabelStyle())
     if (blobIds.isNotEmpty()) {
       val b = blobIds.first()
       Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Box(Modifier.testTag("form.sign.saved.$path")) { BlobThumbnail(b, blobs[b]) }
-        if (enabled) TextButton(onClick = { onRemove(b) }, modifier = Modifier.testTag("form.sign.redo.$path")) {
+        if (enabled) TextButton(onClick = { clearing = true }, modifier = Modifier.heightIn(min = 48.dp).testTag("form.sign.redo.$path")) {
           Text(stringResource(R.string.form_clear))
         }
       }
@@ -392,4 +464,53 @@ internal fun BarcodeQuestion(
       Text(stringResource(R.string.form_scan))
     }
   }
+}
+
+/** The holder key and form path for a layer's own photos; the camera module's `LAYER_ATTACHMENTS_KEY` is the same string. */
+const val ATTACHMENTS_PATH = "_attachments"
+
+/** The record's own photos (the layer's attachments), apart from any photo question. */
+data class FormAttachments(
+  val ids: List<String>,
+  val canAdd: Boolean,
+  /** Photos the record already has on the server, when known (an edit); they are not listed here. */
+  val existing: Int? = null,
+)
+
+/**
+ * "Photos" on every form whose layer takes attachments, whether or not the form has a photo
+ * question. Hidden when the layer refuses attachments and none are held.
+ */
+@Composable
+internal fun AttachmentsSection(
+  attachments: FormAttachments,
+  blobs: Map<String, BlobInfo>,
+  cb: FormCallbacks,
+) {
+  val existing = attachments.existing?.takeIf { it > 0 }
+  if (!attachments.canAdd && attachments.ids.isEmpty() && existing == null) return
+  if (existing != null) {
+    Text(
+      stringResource(R.string.form_attachments_existing, existing),
+      style = MaterialTheme.typography.bodyMedium,
+      modifier = Modifier.testTag("form.attachments.existing"),
+    )
+  }
+  BlobQuestion(
+    path = ATTACHMENTS_PATH,
+    label = stringResource(R.string.form_photos_section),
+    blobIds = attachments.ids,
+    blobs = blobs,
+    enabled = attachments.canAdd,
+    tagKind = "photo",
+    // With photos already on the record, "No photos yet" would be untrue.
+    emptyText = stringResource(if (existing != null) R.string.form_attachments_none_new else R.string.form_no_photos),
+    countText = stringResource(R.string.form_photo_count, attachments.ids.size),
+    addText = stringResource(R.string.form_add_photo),
+    onAdd = { cb.onTakePhoto(ATTACHMENTS_PATH) },
+    onRemove = { blob -> cb.onRemovePhoto(ATTACHMENTS_PATH, blob) },
+    showImages = true,
+    secondaryText = stringResource(R.string.form_add_photo_gallery),
+    onSecondary = { cb.onPickPhoto(ATTACHMENTS_PATH) },
+  )
 }

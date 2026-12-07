@@ -1,6 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <resources>
+    <string name="capture_resume_title">Reprendre là où vous en étiez ?</string>
+    <string name="capture_resume_body">Votre %1$s inachevé compte %2$d sommets. L\'application s\'est fermée avant la fin.</string>
+    <string name="capture_resume_body_elsewhere">Votre ligne ou polygone inachevé dans %1$s compte %2$d sommets. L\'application s\'est fermée avant la fin. Reprendre ouvre cette collection.</string>
+    <string name="capture_resume_layer_gone">La couche de votre forme inachevée dans %1$s n\'accepte pas de nouveaux objets pour le moment. Reprendre réessaie une fois la collection chargée ; Supprimer abandonne la forme.</string>
+    <string name="capture_resume_yes">Reprendre</string>
+    <string name="capture_resume_no">Supprimer</string>
     <string name="capture_add">Ajouter un objet</string>
     <string name="capture_pick_title">Que voulez-vous ajouter?</string>
     <string name="capture_kind_point">Point</string>
@@ -45,6 +51,7 @@
     <string name="capture_notice_no_center">La carte n\'est pas encore prête.</string>
     <string name="capture_gps_approximate">La localisation précise est désactivée. Touchez pour ouvrir les réglages.</string>
     <string name="capture_averaging_skipped">%1$d ignorées : moins précises que %2$s m.</string>
+    <string name="capture_averaging_none">Aucun point retenu : tous sont moins précis que %1$s m. Allez à ciel ouvert, ou touchez Accepter maintenant pour utiliser le point actuel (il demandera confirmation s\'il est trop imprécis).</string>
     <string name="capture_settings_title">Autoriser la localisation précise</string>
     <string name="capture_settings_body">La localisation précise est nécessaire pour placer des entités avec le GPS. Ouvrez les réglages pour l’autoriser.</string>
     <string name="capture_settings_open">Ouvrir les réglages</string>
@@ -55,4 +62,32 @@
     <string name="move_hint_point">Déplacez la carte pour placer le réticule où le point doit être, puis touchez Déplacer ici.</string>
     <string name="move_hint_pick">Déplacez la carte pour placer le réticule sur un sommet, puis touchez Choisir un sommet.</string>
     <string name="move_hint_picked">Le sommet %1$d sur %2$d est entouré. Déplacez la carte vers son nouvel emplacement, puis touchez Déplacer ici.</string>
+    <string name="capture_stream_start">Flux continu</string>
+    <string name="capture_stream_pause">Pause</string>
+    <string name="capture_stream_resume">Reprendre</string>
+    <string name="capture_stream_undo">Annuler les %1$d dernières s</string>
+    <string name="capture_stream_running">Flux en cours</string>
+    <string name="capture_stream_paused">En pause</string>
+    <string name="capture_stream_status">%1$s : un sommet tous les %2$s de marche. Vous pouvez toujours en ajouter à la main.</string>
+    <string name="capture_stream_no_background">L\'enregistrement continu s\'arrêtera au verrouillage de l\'écran. Autorisez la position précise pour qu\'il continue.</string>
+    <plurals name="capture_stream_skipped">
+        <item quantity="one">%1$d position ignorée, moins précise que %2$s m.</item>
+        <item quantity="other">%1$d positions ignorées, moins précises que %2$s m.</item>
+    </plurals>
+    <string name="navigate_heading_to">En route vers %1$s</string>
+    <string name="navigate_waiting">En attente du GPS</string>
+    <string name="navigate_stale">Signal GPS perdu. En attente d\'un nouveau point.</string>
+    <string name="navigate_arrived">Vous y êtes</string>
+    <string name="navigate_accuracy">Précision du GPS ±%1$s</string>
+    <string name="navigate_stop">Arrêter</string>
+    <string name="navigate_no_compass">Cet appareil n\'a pas de boussole. Marchez quelques pas et la flèche suivra votre direction.</string>
+    <string name="navigate_using_course">La flèche suit votre direction de marche</string>
+    <string name="navigate_using_compass">La flèche suit la boussole du téléphone</string>
+    <string name="navigate_calibrate">La boussole semble instable. Éloignez-vous des véhicules et du métal, ou faites un huit avec le téléphone.</string>
+    <string name="navigate_gps_rough">Le GPS est imprécis pour le moment : la distance peut différer d\'environ la précision affichée.</string>
+    <string name="capture_tap_hint">Touchez la carte ou faites-la glisser pour placer</string>
+    <string name="capture_accuracy_title">La position GPS n\'est pas assez précise</string>
+    <string name="capture_accuracy_body">Votre position est précise à %1$s m. La précision requise est de %2$s m ou mieux. Vous pouvez attendre une meilleure position ou saisir le point quand même ; il sera signalé pour vérification.</string>
+    <string name="capture_accuracy_wait">Attendre une meilleure position</string>
+    <string name="capture_accuracy_anyway">Saisir quand même</string>
 </resources>

@@ -1,10 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package org.gratisgis.field
 
+import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.test.core.app.ActivityScenario
@@ -31,6 +39,7 @@ class MapChromeTest {
   @After
   fun tearDown() {
     scenario?.close()
+    org.gratisgis.field.feature.map.MapTestHooks.zoomButtons = null
     flow.app.connectivity.setOverride(null)
     flow.app.settings.leftHanded = false
     flow.app.useLocationSource(null)
@@ -64,6 +73,37 @@ class MapChromeTest {
   }
 
   @Test
+  fun theRecentListShowsWhatThisPhoneSavedTodayAndATapOpensIt() {
+    openMap()
+    val scope = checkNotNull(flow.app.accountScope())
+    val ids = org.gratisgis.field.core.testing.FixturePortal.Ids
+    kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+      flow.app.db.submissions().upsert(
+        org.gratisgis.field.core.database.SubmissionEntity(
+          id = org.gratisgis.field.core.database.SubmissionEntity.idOf(ids.COLLECTION, ids.DATA_LAYER, "points", "feat-point-1"),
+          collectionId = ids.COLLECTION,
+          dataLayerId = ids.DATA_LAYER,
+          layerKey = "points",
+          globalId = "feat-point-1",
+          op = "insert",
+          at = java.time.Instant.now().toString(),
+          lat = 38.3,
+          lon = -81.6,
+          ownerUserId = scope.userId,
+          portal = scope.portal,
+        ),
+      )
+    }
+    flow.tap("map.more")
+    flow.tap("more.recent")
+    flow.waitForTag("recent.sheet")
+    flow.waitForTag("recent.row.feat-point-1")
+    Screenshots.captureScreen("map-recent")
+    flow.tap("recent.row.feat-point-1")
+    flow.waitFor(what = "the recent list to close") { !flow.hasTag("recent.sheet") }
+  }
+
+  @Test
   fun theLayersSheetListsTheLayersAsSwitchRows() {
     openMap()
     flow.tap("map.layers")
@@ -86,7 +126,7 @@ class MapChromeTest {
   private fun bounds(tag: String) = compose.onNodeWithTag(tag).fetchSemanticsNode().boundsInRoot
 
   @Test
-  fun theThumbStackIsLayersLocateAddAboveEachOtherOnTheRight() {
+  fun theThumbStackIsCompassLayersLocateAddAboveEachOtherOnTheRight() {
     openMap()
     flow.waitForTag("capture.add")
     val screen = bounds("map.view")
@@ -97,8 +137,92 @@ class MapChromeTest {
     assertTrue("Locate is above Add", locate.bottom <= add.top)
     assertTrue("Layers is above Locate", layers.bottom <= locate.top)
     assertTrue("the stack shares one column", kotlin.math.abs(locate.center.x - add.center.x) < 2f && kotlin.math.abs(layers.center.x - add.center.x) < 2f)
-    assertTrue("zoom stays at the top right", bounds("map.zoom_in").top < screen.center.y)
+    val compass = bounds("map.compass")
+    assertTrue("the compass is the top of the stack", compass.bottom <= layers.top && kotlin.math.abs(compass.center.x - add.center.x) < 2f)
     Screenshots.captureScreen("map-thumb-stack-right")
+  }
+
+  @Test
+  fun everyMapControlIsAtLeastAsBigAsTheAddButton() {
+    openMap()
+    flow.waitForTag("capture.add")
+    val minimum = 56.dp
+    for (tag in listOf("map.layers", "map.locate", "map.compass", "capture.add")) {
+      val b = compose.onNodeWithTag(tag).getBoundsInRoot()
+      assertTrue("$tag is at least 56dp wide, was ${b.right - b.left}", b.right - b.left >= minimum)
+      assertTrue("$tag is at least 56dp tall, was ${b.bottom - b.top}", b.bottom - b.top >= minimum)
+    }
+  }
+
+  @Test
+  fun theZoomButtonsAppearWhenAnAccessibilityServiceIsOn() {
+    org.gratisgis.field.feature.map.MapTestHooks.zoomButtons = true
+    openMap()
+    flow.waitForTag("capture.add")
+    flow.waitForTag("map.zoom_in")
+    assertTrue(flow.hasTag("map.zoom_out"))
+    val minimum = 56.dp
+    for (tag in listOf("map.zoom_in", "map.zoom_out")) {
+      val b = compose.onNodeWithTag(tag).getBoundsInRoot()
+      assertTrue("$tag is at least 56dp, was ${b.right - b.left} by ${b.bottom - b.top}", b.right - b.left >= minimum && b.bottom - b.top >= minimum)
+    }
+    assertTrue("zoom buttons do not touch", bounds("map.zoom_out").top - bounds("map.zoom_in").bottom >= 4f)
+  }
+
+  @Test
+  fun theZoomButtonsStepAsideWhileNavigateIsOpen() {
+    org.gratisgis.field.feature.map.MapTestHooks.zoomButtons = true
+    // As the help-screenshot Navigate run does: a manual position and an offline map, so nothing
+    // here waits on the device's GPS or on tile servers.
+    FixtureSession.install(signedIn = true)
+    flow.useManualLocation()
+    scenario = ActivityScenario.launch(MainActivity::class.java)
+    flow.openCollectionPage()
+    flow.download()
+    flow.app.connectivity.setOverride(false)
+    flow.openOnMap()
+    flow.waitForTag("map.zoom_in")
+    val spec = "${flow.ids.DATA_LAYER}/points"
+    flow.waitFor(what = "the points drawn") { org.gratisgis.field.feature.map.MapTestHooks.controller?.renderedFeatureCount(spec)?.let { it > 0 } == true }
+    val at = checkNotNull(org.gratisgis.field.feature.map.MapTestHooks.controller!!.screenPointOf(org.gratisgis.field.feature.map.LatLon(38.358, -81.635)))
+    compose.onNodeWithTag("map.view").performTouchInput { click(androidx.compose.ui.geometry.Offset(at.x, at.y)) }
+    flow.waitForTag("feature.details")
+    flow.tap("feature.navigate")
+    flow.waitForTag("navigate.panel")
+    flow.waitFor(what = "the zoom buttons to go") { !flow.hasTag("map.zoom_in") && !flow.hasTag("map.zoom_out") }
+  }
+
+  @Test
+  fun theLayersSheetOffersTheOrgsBasemapsAndMarksThePick() {
+    openMap()
+    flow.waitForTag("capture.add")
+    flow.tap("map.layers")
+    // Layers is the tab it opens on; the basemaps are one tap away, not at the foot of a long layer list.
+    flow.waitForTag("map.tab.basemaps")
+    flow.waitForTag("map.layer_list")
+    assertFalse(flow.hasTag("map.basemap_list"))
+    flow.tap("map.tab.basemaps")
+    flow.waitForTag("map.basemap_list")
+    assertFalse(flow.hasTag("map.layer_list"))
+    val streets = "map.basemap.00000000-0000-4000-8000-0000000000b1"
+    val satellite = "map.basemap.00000000-0000-4000-8000-0000000000b2"
+    flow.waitForTag(streets)
+    flow.waitForTag(satellite)
+    compose.onNodeWithTag(satellite).performScrollTo().performClick()
+    compose.waitUntil(10_000) {
+      runCatching { compose.onNodeWithTag(satellite).assertIsSelected() }.isSuccess
+    }
+    compose.onNodeWithTag(streets).assertIsNotSelected()
+  }
+
+  @Test
+  fun thereAreNoPlusAndMinusZoomButtons() {
+    // Instrumentation itself registers an accessibility connection, so the setting reads as on here.
+    org.gratisgis.field.feature.map.MapTestHooks.zoomButtons = false
+    openMap()
+    flow.waitForTag("capture.add")
+    assertFalse(flow.hasTag("map.zoom_in"))
+    assertFalse(flow.hasTag("map.zoom_out"))
   }
 
   @Test
@@ -110,6 +234,7 @@ class MapChromeTest {
     assertTrue("Add moves to the left half", bounds("capture.add").center.x < screen.center.x)
     assertTrue("Layers follows it", bounds("map.layers").center.x < screen.center.x)
     assertTrue("Locate follows it", bounds("map.locate").center.x < screen.center.x)
+    assertTrue("the compass follows it", bounds("map.compass").center.x < screen.center.x)
     Screenshots.captureScreen("map-thumb-stack-left")
   }
 

@@ -4,9 +4,12 @@ package org.gratisgis.field
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
@@ -64,6 +67,18 @@ class FormTypesTest {
     scenario?.close()
     app.useLocationSource(null)
     flow.goOnline()
+  }
+
+  /** The activity is not recreated on a light/dark flip (manifest configChanges), so wait for it to see the new mode. */
+  private fun waitForNight() {
+    compose.waitUntil(20_000) {
+      var night = false
+      scenario?.onActivity {
+        night = (it.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+          android.content.res.Configuration.UI_MODE_NIGHT_YES
+      }
+      night
+    }
   }
 
   private fun nightMode(on: Boolean) {
@@ -126,9 +141,20 @@ class FormTypesTest {
     node(tag).performClick()
   }
 
-  private fun submit() {
-    click("form.submit")
+  /**
+   * Add a repeat entry with one tap. Adding is not safe to repeat, so there is no retry here: the
+   * button is scrolled into view first (the open keyboard shrinks the form's visible column), a
+   * failed scroll is an error, and the wait for the new entry is the test's own, 60 s.
+   */
+  private fun addEntry() {
+    flow.waitFor(what = "the Add button") { flow.isEnabledNow("form.repeat.add.visits") }
+    compose.onNodeWithTag("form.repeat.add.visits").performScrollTo().performClick()
     compose.waitForIdle()
+  }
+
+  private fun submit() {
+    node("form.submit")
+    flow.tap("form.submit")
   }
 
   private fun queued() = runBlocking(Dispatchers.IO) { app.db.queue().forCollection(collectionId) }
@@ -147,18 +173,28 @@ class FormTypesTest {
   fun aRepeatingGroupGainsAnswersAndLosesEntriesAndSavesWhatIsLeft() {
     openForm(schema(name, visits))
     flow.waitForTag("form.repeat.visits")
-    click("form.repeat.add.visits")
+    addEntry()
     flow.waitForTag("form.input.visits[0].v")
     type("form.input.visits[0].v", "first")
-    click("form.repeat.add.visits")
+    addEntry()
     flow.waitForTag("form.input.visits[1].v")
     type("form.input.visits[1].v", "second")
     flow.waitFor(what = "two entries counted") {
       runCatching { compose.onNodeWithTag("form.repeat.count.visits").assertTextEquals("2") }.isSuccess
     }
+    androidx.test.espresso.Espresso.closeSoftKeyboard()
+    compose.waitForIdle()
     Screenshots.captureScreen("form-repeat-two-entries")
 
     click("form.repeat.remove.visits.0")
+    // Removing an entry asks first; Keep leaves both, Remove drops the first.
+    flow.waitForTag("form.repeat.remove.keep.visits.0")
+    click("form.repeat.remove.keep.visits.0")
+    flow.waitFor(what = "the dialog to close") { absent("form.repeat.remove.keep.visits.0") }
+    assertTrue(!absent("form.input.visits[1].v"))
+    click("form.repeat.remove.visits.0")
+    flow.waitForTag("form.repeat.remove.confirm.visits.0")
+    click("form.repeat.remove.confirm.visits.0")
     flow.waitFor(what = "the first entry to go") { absent("form.input.visits[1].v") }
     // The second entry moved up and its text with it.
     flow.waitFor(what = "the text to follow") { draftHas("second") && !draftHas("first") }
@@ -170,9 +206,90 @@ class FormTypesTest {
   }
 
   @Test
+  fun aLongChoiceListOpensAsASheetWithSearch() {
+    val species = (1..9).joinToString(",") { """{"value":"s$it","label":"Species $it"}""" }
+    openForm(schema("""{"id":"sp","type":"select-one","label":"Species","appearance":"dropdown","choices":[$species]}"""))
+    click("form.dropdown.sp")
+    flow.waitForTag("form.picker.search.sp")
+    // Search narrows the list, and a row is a 52dp target.
+    node("form.picker.search.sp").performTextInput("Species 7")
+    flow.waitFor(what = "the list to narrow") { absent("form.choice.sp.s1") && !absent("form.choice.sp.s7") }
+    val row = compose.onNodeWithTag("form.choice.sp.s7").getBoundsInRoot()
+    assertTrue("rows are at least 52dp tall, was ${row.bottom - row.top}", row.bottom - row.top >= 52.dp)
+    click("form.choice.sp.s7")
+    flow.waitFor(what = "the sheet to close") { absent("form.picker.search.sp") }
+    flow.waitFor(what = "the answer to be kept") { draftHas("s7") }
+    submit()
+    assertEquals("s7", properties()["sp"]!!.jsonPrimitive.content)
+  }
+
+  @Test
+  fun aThousandChoicesStayQuickAndSearchable() {
+    val places = (1..1000).joinToString(",") { """{"value":"p$it","label":"Place $it"}""" }
+    openForm(schema("""{"id":"pl","type":"select-one","label":"Place","appearance":"dropdown","choices":[$places]}"""))
+    click("form.dropdown.pl")
+    flow.waitForTag("form.picker.search.pl")
+    // Only the rows on screen are built, so a row far down the list is not there yet.
+    flow.waitForTag("form.choice.pl.p1")
+    assertTrue("rows far down are not built", absent("form.choice.pl.p900"))
+    node("form.picker.search.pl").performTextInput("Place 777")
+    flow.waitFor(what = "the list to narrow") { !absent("form.choice.pl.p777") && absent("form.choice.pl.p1") }
+    click("form.choice.pl.p777")
+    flow.waitFor(what = "the answer to be kept") { draftHas("p777") }
+  }
+
+  @Test
+  fun aRepeatedChoiceValueDoesNotBreakTheChoiceSheet() {
+    val dup = """{"value":"x","label":"First"},{"value":"x","label":"Second"},""" +
+      (1..7).joinToString(",") { """{"value":"c$it","label":"Choice $it"}""" }
+    openForm(schema("""{"id":"d","type":"select-one","label":"Pick","appearance":"dropdown","choices":[$dup]}"""))
+    click("form.dropdown.d")
+    flow.waitForTag("form.picker.search.d")
+    flow.waitFor(what = "both rows with the repeated value") {
+      compose.onAllNodesWithTag("form.choice.d.x").fetchSemanticsNodes().size == 2
+    }
+    click("form.choice.d.c3")
+    flow.waitFor(what = "the answer to be kept") { draftHas("c3") }
+  }
+
+  @Test
+  fun aSmallIntegerRangeHasPlusAndMinusButtons() {
+    openForm(schema("""{"id":"n","type":"integer","label":"Count","min":0,"max":5}"""))
+    flow.waitForTag("form.stepper.inc.n")
+    val plus = compose.onNodeWithTag("form.stepper.inc.n").getBoundsInRoot()
+    assertTrue("plus is at least 56dp wide, was ${plus.right - plus.left}", plus.right - plus.left >= 56.dp)
+    // From empty, plus starts at the minimum; then it counts up and stops at the maximum.
+    click("form.stepper.inc.n")
+    click("form.stepper.inc.n")
+    click("form.stepper.inc.n")
+    flow.waitFor(what = "the count to be 2") { draftHas("2") }
+    repeat(6) { click("form.stepper.inc.n") }
+    click("form.stepper.dec.n")
+    submit()
+    assertEquals(4, properties()["n"]!!.jsonPrimitive.content.toDouble().toInt())
+  }
+
+  @Test
+  fun aDateButtonIsAtLeast56dpTall() {
+    openForm(schema("""{"id":"d","type":"date","label":"Visited"}"""))
+    flow.waitForTag("form.date.d")
+    val b = compose.onNodeWithTag("form.date.d").getBoundsInRoot()
+    assertTrue("date button is at least 56dp tall, was ${b.bottom - b.top}", b.bottom - b.top >= 56.dp)
+  }
+
+  @Test
+  fun aTextQuestionShowsItsLabelAboveTheBox() {
+    openForm(schema("""{"id":"t","type":"text","label":"Site name"}"""))
+    flow.waitForTag("form.input.t")
+    val label = compose.onNodeWithText("Site name").getBoundsInRoot()
+    val box = compose.onNodeWithTag("form.input.t").getBoundsInRoot()
+    assertTrue("label ends above the box (${label.bottom} vs ${box.top})", label.bottom <= box.top + 1.dp)
+  }
+
+  @Test
   fun aRequiredAnswerInsideAnEntryBlocksSubmitWithItsOwnMessage() {
     openForm(schema(visits))
-    click("form.repeat.add.visits")
+    addEntry()
     flow.waitForTag("form.input.visits[0].v")
     submit()
     flow.waitForTag("form.error.visits[0].v")
@@ -211,6 +328,13 @@ class FormTypesTest {
 
     // Clear throws it away, file and row; drawing again makes a new one.
     click("form.sign.redo.sig")
+    flow.waitForTag("form.sign.clear.keep.sig")
+    click("form.sign.clear.keep.sig")
+    flow.waitFor(what = "the dialog to close") { absent("form.sign.clear.keep.sig") }
+    assertEquals(1, blobs().size)
+    click("form.sign.redo.sig")
+    flow.waitForTag("form.sign.clear.confirm.sig")
+    click("form.sign.clear.confirm.sig")
     flow.waitFor(what = "the signature to go") { blobs().isEmpty() }
     flow.waitForTag("form.sign.pad.sig")
     drawOnPad()
@@ -336,8 +460,7 @@ class FormTypesTest {
     openForm(schema(name, clip))
     type("form.input.name", "Mill Creek")
     flow.waitFor(what = "the draft to be saved") { draftHas("Mill Creek") }
-    click("form.blob.add.clip")
-    flow.waitForTag("audio.toggle")
+    flow.tapUntil("form.blob.add.clip", "the recorder to open", scroll = true) { flow.hasTag("audio.toggle") }
     flow.tap("audio.toggle")
     flow.waitForTag("audio.status")
     Thread.sleep(1500)
@@ -365,12 +488,22 @@ class FormTypesTest {
     flow.waitForTag("form.page.status")
     assertTrue(absent("form.input.b"))
     assertTrue("Submit waits for the last page", absent("form.submit"))
+    androidx.test.espresso.Espresso.closeSoftKeyboard()
+    compose.waitForIdle()
     Screenshots.captureScreen("form-mode-page-1")
     type("form.input.a", "Mill Creek")
     flow.tap("form.page.next")
     flow.waitForTag("form.input.b")
     assertTrue(absent("form.input.a"))
     Screenshots.captureScreen("form-mode-page-2")
+    // Back and Next share one row, and Next takes the rest of the width at a glove-sized height
+    // (it used to be squeezed into a tall narrow pill by a third button).
+    val next = compose.onNodeWithTag("form.page.next").getBoundsInRoot()
+    val nextWidth = next.right - next.left
+    val nextHeight = next.bottom - next.top
+    assertTrue("Next is wide, was $nextWidth", nextWidth >= 150.dp)
+    assertTrue("Next is at least 56dp tall, was $nextHeight", nextHeight >= 56.dp)
+    assertTrue("Next is not taller than wide", nextHeight < nextWidth)
     // Back keeps what was typed.
     flow.tap("form.page.back")
     flow.waitForTag("form.input.a")
@@ -424,8 +557,7 @@ class FormTypesTest {
     flow.waitFor(what = "the draft to be saved") { draftHas("Mill Creek") }
     // A fresh draft was started on the schema the layer has, so it is not warned about.
     assertTrue(absent("form.drift"))
-    flow.tap("form.back")
-    flow.waitFor(what = "the form to close") { !flow.hasTag("capture.form") }
+    flow.tapUntil("form.back", "the form to close") { !flow.hasTag("capture.form") }
 
     // A download changes the layer's schema while the draft waits.
     runBlocking(Dispatchers.IO) {
@@ -433,18 +565,14 @@ class FormTypesTest {
       app.db.layers().upsertAll(listOf(layer.copy(schemaHash = "a-different-schema-hash")))
     }
     flow.reopenCollectionPage()
-    flow.tap("collection.draft")
-    flow.waitForTag("form.drift")
+    flow.tapUntil("collection.draft", "the drift warning") { flow.hasTag("form.drift") }
     Screenshots.captureScreen("form-drift-warning")
 
     // Reviewing it clears the warning, and it stays cleared when the draft is opened again.
-    flow.tap("form.drift.dismiss")
-    flow.waitFor(what = "the warning to go") { absent("form.drift") }
-    flow.tap("form.back")
-    flow.waitFor(what = "the form to close") { !flow.hasTag("capture.form") }
+    flow.tapUntil("form.drift.dismiss", "the warning to go") { absent("form.drift") }
+    flow.tapUntil("form.back", "the form to close") { !flow.hasTag("capture.form") }
     flow.reopenCollectionPage()
-    flow.tap("collection.draft")
-    flow.waitForTag("form.input.name")
+    flow.tapUntil("collection.draft", "the draft to open") { flow.hasTag("form.input.name") }
     assertTrue(absent("form.drift"))
   }
 
@@ -454,13 +582,16 @@ class FormTypesTest {
   fun screenshotsOfTheRichFormInLightAndDark() {
     openForm(schema(name, visits, signature, where, tag, soil, clip, doc), withPickList = true)
     flow.waitForTag("form.repeat.visits")
-    click("form.repeat.add.visits")
+    addEntry()
     flow.waitForTag("form.input.visits[0].v")
     type("form.input.visits[0].v", "Visited after the storm")
     type("form.input.name", "Mill Creek")
     compose.waitForIdle()
+    androidx.test.espresso.Espresso.closeSoftKeyboard()
+    compose.waitForIdle()
     Screenshots.captureScreen("form-types-light")
     nightMode(true)
+    waitForNight()
     compose.waitForIdle()
     flow.waitForTag("screen.form")
     Screenshots.captureScreen("form-types-dark")

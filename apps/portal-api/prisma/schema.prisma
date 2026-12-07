@@ -303,6 +303,7 @@ model Organization {
   usageEvents           OrgUsageEvent[]
   formSubmissions       FormSubmission[]
   provisioningSteps     OrgProvisioning[]
+  orgInvites            OrgInvite[]
 
   @@map("organization")
 }
@@ -623,7 +624,16 @@ model BackupRestoreTest {
 model User {
   id            String    @id @db.Uuid // matches Keycloak sub
   orgId         String    @map("org_id") @db.Uuid
-  username      String    @unique
+  /// Unique per organization, not per install. A person who belongs
+  /// to two organizations has one row in each. Single-organization
+  /// installs still keep one row per username: sign-in looks a row up
+  /// by username alone before it creates one.
+  username      String
+  /// The Keycloak `sub` of the login this member row belongs to. Empty
+  /// until the person next signs in. Together with the organization it
+  /// picks the member row when `id` is not the Keycloak id. Installs
+  /// with one organization keep `id = sub`.
+  subject       String?
   email         String
   fullName      String    @map("full_name")
   orgRole       OrgRole   @default(viewer) @map("org_role")
@@ -687,6 +697,8 @@ model User {
   feedbackHandled     Feedback[]               @relation("FeedbackHandler")
   formSubmissions     FormSubmission[]
 
+  @@unique([orgId, username])
+  @@unique([orgId, subject])
   @@index([orgId])
   @@index([deletedAt])
   @@map("user")
@@ -2669,4 +2681,31 @@ model AgoExportMap {
 
   @@unique([orgId, targetKey, kind, sourceId])
   @@map("ago_export_map")
+}
+
+/// An invitation to join one organization, sent to an e-mail address.
+/// The person accepts it with their own login (their verified e-mail
+/// must equal `email`), which creates their member row here. Nothing
+/// is created in the login system when an invitation is sent, so the
+/// sender's answer never depends on whether the address has a login.
+/// Only a hash of the link's token is kept.
+model OrgInvite {
+  id              String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  orgId           String    @map("org_id") @db.Uuid
+  /// Lower case.
+  email           String
+  orgRole         OrgRole   @default(viewer) @map("org_role")
+  tokenHash       String    @unique @map("token_hash")
+  invitedBy       String?   @map("invited_by") @db.Uuid
+  /// pending | accepted | revoked
+  state           String    @default("pending")
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  expiresAt       DateTime  @map("expires_at") @db.Timestamptz(6)
+  acceptedAt      DateTime? @map("accepted_at") @db.Timestamptz(6)
+  acceptedSubject String?   @map("accepted_subject")
+
+  org Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  @@index([orgId, state])
+  @@map("org_invite")
 }

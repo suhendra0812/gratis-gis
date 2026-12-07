@@ -3,9 +3,16 @@ package org.gratisgis.field.ui.formcapture
 
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Text
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -23,6 +30,7 @@ import org.gratisgis.field.feature.camera.BarcodeDecoder
 import org.gratisgis.field.feature.camera.BarcodeScannerScreen
 import org.gratisgis.field.feature.camera.PhotoTarget
 import org.gratisgis.field.feature.forms.model.AcceptFilter
+import org.gratisgis.field.feature.forms.ui.FormAttachments
 import org.gratisgis.field.feature.forms.ui.FormCallbacks
 import org.gratisgis.field.feature.forms.ui.FormScreenContent
 
@@ -82,6 +90,15 @@ fun FormCaptureScreen(
     if (uri != null && key != null) viewModel.addPickedFile(key, uri)
   }
 
+  // The system photo picker: no storage permission, and on phones older than the
+  // system picker the support library falls back to the document picker.
+  var galleryFor by rememberSaveable { mutableStateOf<String?>(null) }
+  val gallery = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+    val key = galleryFor
+    galleryFor = null
+    if (uri != null && key != null) viewModel.addGalleryPhoto(key, uri)
+  }
+
   Box(modifier.fillMaxSize()) {
     FormScreenContent(
       title = s.layerLabel,
@@ -90,6 +107,10 @@ fun FormCaptureScreen(
       callbacks = FormCallbacks(
         onAnswer = viewModel::setAnswer,
         onTakePhoto = { question -> onTakePhoto(viewModel.photoTarget(question)) },
+        onPickPhoto = { question ->
+          galleryFor = question
+          gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+        },
         onRemovePhoto = viewModel::removePhoto,
         onAddEntry = viewModel::addEntry,
         onRemoveEntry = viewModel::removeEntry,
@@ -114,7 +135,19 @@ fun FormCaptureScreen(
       driftWarning = s.driftWarning,
       onDismissDrift = viewModel::dismissDrift,
       embedded = embedded,
-      locationBar = locationBar,
+      // A related record says which feature it is for, where the map form shows its place.
+      locationBar = s.parentTitle.let { title ->
+        if (title == null) {
+          locationBar
+        } else {
+          val withBanner: @Composable () -> Unit = {
+            RelatedParentBanner(title)
+            if (locationBar != null) locationBar()
+          }
+          withBanner
+        }
+      },
+      attachments = FormAttachments(s.attachments, s.canAttach),
     )
     val open = overlay
     if (open != null) {
@@ -147,5 +180,21 @@ fun FormCaptureScreen(
         }
       }
     }
+  }
+}
+
+/** "For Outfall 12": the feature a related record is being added under, so a crew never files it under the wrong one. */
+@Composable
+private fun RelatedParentBanner(title: String) {
+  Surface(
+    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
+    modifier = Modifier.fillMaxWidth().testTag("form.related_parent"),
+  ) {
+    Text(
+      stringResource(org.gratisgis.field.R.string.related_parent_banner, title),
+      style = MaterialTheme.typography.labelLarge,
+      color = MaterialTheme.colorScheme.primary,
+      modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
+    )
   }
 }

@@ -35,20 +35,46 @@ data class PendingPlacement(
    * form view model is never one a closed form left behind.
    */
   val openId: String = UUID.randomUUID().toString(),
+  /** A related record placed from its parent's details: the parent's global id and title (see RelatedParent). */
+  val parentId: String? = null,
+  val parentTitle: String? = null,
 ) {
   fun toJson(): String = buildJsonObject {
     put("id", id)
     put("collectionId", collectionId)
     put("dataLayerId", dataLayerId)
     put("layerKey", layerKey)
-    put("geometry", geometry)
+    // Saved state crosses a Binder transaction of about 1 MB. A long streamed shape is already in the
+    // form's draft by the time it could be large, so only a small one is carried here.
+    put(
+      "geometry",
+      if (geometry.toString().length > MAX_INLINE_GEOMETRY_CHARS) {
+        // Held in memory for this run; after a kill the draft has it (the form writes it when it opens).
+        held[id] = geometry
+        JsonObject(emptyMap())
+      } else {
+        geometry
+      },
+    )
     put("fix", fix?.toEngineJson() ?: JsonNull)
     put("openId", openId)
+    parentId?.let { put("parentId", it) }
+    parentTitle?.let { put("parentTitle", it) }
   }.toString()
 
   companion object {
+    /** Past this many characters the shape stays in the draft and saved state carries only its id. */
+    const val MAX_INLINE_GEOMETRY_CHARS = 20_000
+
+    private val held = java.util.concurrent.ConcurrentHashMap<String, JsonObject>()
+
+    /** The form is closed: the in-memory copy of a large shape is no longer needed. */
+    fun release(id: String) {
+      held.remove(id)
+    }
+
     fun of(placed: PlacedFeature, collectionId: String) = PendingPlacement(
-      id = UUID.randomUUID().toString(),
+      id = placed.id,
       collectionId = collectionId,
       dataLayerId = placed.template.dataLayerId,
       layerKey = placed.template.layerKey,
@@ -75,9 +101,13 @@ data class PendingPlacement(
         collectionId = o["collectionId"]!!.jsonPrimitive.content,
         dataLayerId = o["dataLayerId"]!!.jsonPrimitive.content,
         layerKey = o["layerKey"]!!.jsonPrimitive.content,
-        geometry = o["geometry"]!!.jsonObject,
+        geometry = (o["geometry"] as? JsonObject)?.takeIf { it.isNotEmpty() }
+          ?: held[o["id"]!!.jsonPrimitive.content]
+          ?: JsonObject(emptyMap()),
         fix = (o["fix"] as? JsonObject)?.let(GpsFix::fromEngineJson),
         openId = o["openId"]!!.jsonPrimitive.content,
+        parentId = (o["parentId"] as? kotlinx.serialization.json.JsonPrimitive)?.content,
+        parentTitle = (o["parentTitle"] as? kotlinx.serialization.json.JsonPrimitive)?.content,
       )
     }.getOrNull()
   }

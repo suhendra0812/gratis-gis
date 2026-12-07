@@ -16,6 +16,8 @@ import kotlinx.serialization.json.jsonObject
 import org.gratisgis.field.FieldApplication
 import org.gratisgis.field.core.database.CollectionEntity
 import org.gratisgis.field.core.network.ItemSummary
+import org.gratisgis.field.feature.sync.CollectionEntry
+import org.gratisgis.field.feature.sync.CollectionEntryRules
 import org.gratisgis.field.core.network.PortalError
 import org.gratisgis.field.core.network.PortalClient
 import org.gratisgis.field.core.network.PortalInfo
@@ -139,17 +141,61 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
    * the device (read now, not from the list, which may be a moment old),
    * otherwise its page, where it is downloaded.
    */
-  fun openTarget(item: ItemSummary, onMap: () -> Unit, onPage: () -> Unit) {
+  fun openTarget(
+    item: ItemSummary,
+    onMap: () -> Unit,
+    onForm: (org.gratisgis.field.core.database.LayerEntity) -> Unit,
+    onPage: () -> Unit,
+  ) {
     // A second tap while the first is being worked out would push the page twice.
     if (opening) return
     opening = true
     viewModelScope.launch {
       try {
-        val scope = app.accountScope()
-        val downloaded = scope != null && withContext(Dispatchers.IO) {
-          app.db.collections().get(item.id)?.let { scope.ownsCollection(it) && it.downloadedAt != null } == true
+        val online = app.connectivity.online.value
+        suspend fun read(): Triple<Boolean, Boolean, List<org.gratisgis.field.core.database.LayerEntity>> = withContext(Dispatchers.IO) {
+          val scope = app.accountScope()
+          val row = app.db.collections().get(item.id)?.takeIf { scope != null && scope.ownsCollection(it) }
+          val layers = if (row != null) app.db.layers().forCollection(item.id) else emptyList()
+          val data = item.data ?: row?.dataJson?.let { runCatching { json.parseToJsonElement(it).jsonObject }.getOrNull() }
+          val links = if (row != null) org.gratisgis.field.feature.sync.RelatedLinks.load(app.db, item.id) else emptyList()
+          Triple(
+            row?.downloadedAt != null,
+            CollectionEntryRules.resolve(data, layers, links) == CollectionEntry.Form,
+            CollectionEntryRules.formTargets(layers, links),
+          )
         }
-        if (downloaded) onMap() else onPage()
+        val first = read()
+        val downloaded = first.first
+        val formFirst = first.second
+        var targets = first.third
+        if (!formFirst) {
+          // A map collection opens its map: live while there is a connection, the copy on the phone otherwise.
+          if (downloaded || online) onMap() else onPage()
+          return@launch
+        }
+        // A form-first collection opens a new survey. Online, its forms are refreshed from the portal first
+        // (no records, the downloaded stamp is kept); offline, the copy on the phone is used.
+        if (online) {
+          val account = app.accountScope()
+          val client = app.portal
+          val downloader = app.offlineEnvironment.downloader()
+          if (account != null && client != null && downloader != null) {
+            // Refreshing the forms must not hold the tap for long: past a few seconds the copy on the phone is used.
+            try {
+              kotlinx.coroutines.withTimeoutOrNull(5_000) {
+                withContext(Dispatchers.IO) { downloader.provision(client.getItem(item.id), account) }
+              }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+              throw e
+            } catch (_: Throwable) {
+              // The portal did not answer: what is on the phone is used.
+            }
+            targets = read().third
+          }
+        }
+        // One form goes straight in; several (or none to be had) need the start screen to choose.
+        if (targets.size == 1) onForm(targets.first()) else onPage()
       } finally {
         opening = false
       }
@@ -164,6 +210,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
   fun signOut() {
     app.auth.signOut()
+    org.gratisgis.field.ui.details.PhotoBitmaps.clearCache(app)
     // Room keeps this account's copies, drafts and queued edits for its
     // next sign-in, but none of them is shown to whoever holds the
     // device next.

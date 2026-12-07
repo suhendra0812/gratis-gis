@@ -62,4 +62,19 @@
         <item quantity="one">%d modification attend encore d\'être envoyée. Ne vous déconnectez qu\'après son arrivée sur le portail.</item>
         <item quantity="other">%d modifications attendent encore d\'être envoyées. Ne vous déconnectez qu\'après leur arrivée sur le portail.</item>
     </plurals>
+    <string name="account_prefs_title">Préférences</string>
+    <string name="account_theme">Thème</string>
+    <string name="account_theme_system">Téléphone</string>
+    <string name="account_theme_light">Clair</string>
+    <string name="account_theme_dark">Sombre</string>
+    <string name="account_keep_awake">Garder l\'écran allumé</string>
+    <string name="account_keep_awake_hint">L\'écran reste allumé tant que l\'appli est ouverte. Cela use plus de batterie.</string>
+    <string name="account_save_gallery">Enregistrer aussi les photos dans la galerie</string>
+    <string name="account_save_gallery_hint">Les photos prises dans l\'app sont aussi copiées, avec leur position, dans la galerie du téléphone, dans un album GratisGIS. L\'app garde de toute façon sa propre copie. Nécessite Android 10 ou plus récent.</string>
+    <string name="offline_free_space">%1$s libres sur cet appareil. Vérifiez avant de télécharger.</string>
+    <string name="account_snap">Accrocher aux objets</string>
+    <string name="account_snap_hint">Le repère se cale sur un sommet ou un bord proche d\'un autre objet, et son anneau devient magenta quand il va s\'accrocher.</string>
+    <string name="account_gps_required">Précision GPS plus stricte sur cet appareil</string>
+    <string name="account_gps_required_hint">Exigez mieux que la collection. Jamais moins strict que la collection. Laissez vide pour aucune.</string>
+    <string name="account_gps_required_invalid">Saisissez un nombre de %1$s à %2$s mètres.</string>
 </resources>
