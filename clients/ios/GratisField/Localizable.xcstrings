@@ -707,31 +707,66 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Photos you take in the app are also copied, with their location, to your phone's gallery, in a GratisGIS album. The app keeps its own copy either way. Needs Android 10 or newer."
+            "value": "Photos you take in the app are also copied, with their location, to your phone's gallery. The app keeps its own copy either way."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Les photos prises dans l'app sont aussi copiées, avec leur position, dans la galerie du téléphone, dans un album GratisGIS. L'app garde de toute façon sa propre copie. Nécessite Android 10 ou plus récent."
+            "value": "Les photos prises dans l'app sont aussi copiées, avec leur position, dans la galerie du téléphone. L'app garde de toute façon sa propre copie."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Las fotos que tomes en la app se copian además, con su ubicación, a la galería del teléfono, en un álbum GratisGIS. La app conserva su propia copia en cualquier caso. Requiere Android 10 o posterior."
+            "value": "Las fotos que tomes en la app se copian además, con su ubicación, a la galería del teléfono. La app conserva su propia copia en cualquier caso."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Fotos, die Sie in der App aufnehmen, werden zusätzlich mit ihrem Standort in die Galerie Ihres Telefons kopiert, in ein Album namens GratisGIS. Die App behält in jedem Fall eine eigene Kopie. Erfordert Android 10 oder neuer."
+            "value": "Fotos, die Sie in der App aufnehmen, werden zusätzlich mit ihrem Standort in die Galerie Ihres Telefons kopiert. Die App behält in jedem Fall eine eigene Kopie."
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "As fotos tiradas no app também são copiadas, com a localização, para a galeria do telefone, em um álbum GratisGIS. O app mantém a própria cópia de qualquer forma. Requer Android 10 ou mais recente."
+            "value": "As fotos tiradas no app também são copiadas, com a localização, para a galeria do telefone. O app mantém a própria cópia de qualquer forma."
+          }
+        }
+      }
+    },
+    "account_save_gallery_hint_android": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "They go in a GratisGIS album. Needs Android 10 or newer."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Elles vont dans un album GratisGIS. Nécessite Android 10 ou plus récent."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Van a un álbum GratisGIS. Requiere Android 10 o posterior."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sie landen in einem Album namens GratisGIS. Erfordert Android 10 oder neuer."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Elas vão para um álbum GratisGIS. Requer Android 10 ou mais recente."
           }
         }
       }
@@ -13165,6 +13200,41 @@
         }
       }
     },
+    "more_scan": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scan to find"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scanner pour trouver"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Escanear para buscar"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Per Scan suchen"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Escanear para encontrar"
+          }
+        }
+      }
+    },
     "move_done": {
       "extractionState": "manual",
       "localizations": {
@@ -17761,6 +17831,286 @@
           "stringUnit": {
             "state": "translated",
             "value": "Não enviado"
+          }
+        }
+      }
+    },
+    "scan_add_new": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add new feature"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ajouter un nouvel élément"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Añadir elemento nuevo"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Neues Objekt hinzufügen"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Adicionar novo item"
+          }
+        }
+      }
+    },
+    "scan_again": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scan again"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scanner de nouveau"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Escanear de nuevo"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Erneut scannen"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Escanear de novo"
+          }
+        }
+      }
+    },
+    "scan_close": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Close"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fermer"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cerrar"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Schließen"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fechar"
+          }
+        }
+      }
+    },
+    "scan_none_body": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No feature on this phone has the code %1$@. You can add one with the code already filled in."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aucun élément sur ce téléphone n'a le code %1$@. Vous pouvez en ajouter un avec le code déjà rempli."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ningún elemento de este teléfono tiene el código %1$@. Puede añadir uno con el código ya escrito."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kein Objekt auf diesem Telefon hat den Code %1$@. Sie können eines mit bereits eingetragenem Code hinzufügen."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nenhum item neste telefone tem o código %1$@. Você pode adicionar um com o código já preenchido."
+          }
+        }
+      }
+    },
+    "scan_none_title": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nothing found"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rien trouvé"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se encontró nada"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nichts gefunden"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nada encontrado"
+          }
+        }
+      }
+    },
+    "scan_not_downloaded_body": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scan to find looks in the copy on this phone. Download this collection first, then scan again."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scanner pour trouver cherche dans la copie de ce téléphone. Téléchargez d'abord cette collection, puis scannez de nouveau."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Escanear para buscar usa la copia de este teléfono. Descargue primero esta colección y vuelva a escanear."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Suche per Scan durchsucht die Kopie auf diesem Telefon. Laden Sie zuerst diese Sammlung herunter und scannen Sie dann erneut."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Escanear para encontrar usa a cópia deste telefone. Baixe esta coleção primeiro e escaneie de novo."
+          }
+        }
+      }
+    },
+    "scan_not_downloaded_title": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not on this phone"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pas sur ce téléphone"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No está en este teléfono"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nicht auf diesem Telefon"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não está neste telefone"
+          }
+        }
+      }
+    },
+    "scan_several": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Several features carry %1$@"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Plusieurs éléments portent %1$@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Varios elementos tienen %1$@"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mehrere Objekte tragen %1$@"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vários itens têm %1$@"
           }
         }
       }

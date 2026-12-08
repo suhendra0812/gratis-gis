@@ -54,6 +54,7 @@ import { credentialTarget } from './credential-target.js';
 import { AdminAuditService, type AuditOutcome } from '../admin/admin-audit.service.js';
 import {
   SharingService,
+  reachesOrgTier,
   isScopeLimited,
   legacyTableScopeConditions,
   type FeatureScope,
@@ -74,6 +75,7 @@ import {
   withLockedItem,
 } from './item-data-lock.js';
 import { redactItemData } from './item-data-redact.js';
+import { mentionsOldName, REWRITTEN_TYPES, rewriteFieldReferences } from './field-rename-references.js';
 
 /** Allow-list of types a smart folder's saved query can filter to.
  *  Just the runtime ITEM_TYPES set as a plain string array so we
@@ -121,6 +123,20 @@ function redactDerivedExtent<T extends { bbox?: unknown; data: unknown }>(
 
 /** How many times update() recomputes after a concurrent save. */
 const UPDATE_STALE_RETRIES = 3;
+
+/** Item types that can name a layer's fields; see renameFieldInReferences. */
+const FIELD_REFERENCE_ITEM_TYPES = [
+  'map',
+  'form',
+  'editor',
+  'web_app',
+  'dashboard',
+  'derived_layer',
+  'report_template',
+  'geocoding_service',
+  'tool',
+  'script',
+] as const;
 
 /** update() read the row, then someone else saved before the write. */
 class StaleItemRead extends Error {
@@ -1606,7 +1622,7 @@ export class ItemsService {
         // shared to the group by a share that has not expired.
         row[`group:${gid}`] =
           item.access === 'public' ||
-          (item.access === 'org' && item.orgId === user.orgId) ||
+          reachesOrgTier(user, item) ||
           shares.some(
             (s) =>
               s.principalType === 'group' &&
@@ -1691,6 +1707,36 @@ export class ItemsService {
     // An org admin's trash shows other people's items: redact like
     // every other list.
     return rows.map((r) => this.redactRow(user, r));
+  }
+
+  /**
+   * Items shared to this person or to a group they are in, in their own
+   * organization, newest first. Only the fields a list needs.
+   */
+  async sharedWithMe(user: AuthUser) {
+    const principals: Prisma.ItemShareWhereInput[] = [
+      { principalType: 'user', principalId: user.id },
+    ];
+    if (user.groupIds.length > 0) {
+      principals.push({ principalType: 'group', principalId: { in: user.groupIds } });
+    }
+    return this.prisma.item.findMany({
+      where: {
+        orgId: user.orgId,
+        deletedAt: null,
+        shares: {
+          some: {
+            AND: [
+              { OR: principals },
+              { OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] },
+            ],
+          },
+        },
+      },
+      select: { id: true, type: true, title: true, description: true, updatedAt: true },
+      orderBy: { updatedAt: 'desc' },
+      take: 200,
+    });
   }
 
   async get(user: AuthUser, id: string, opts: { includeTrashed?: boolean } = {}) {
@@ -3351,13 +3397,13 @@ export class ItemsService {
     // first so an admin can revert within the retention window.
     // Non-data updates (title / tags / access / thumbnail) skip the
     // snapshot since reverting those is trivially an edit away.
-    // A map or an app is snapshotted only when the caller names the save
-    // (an AI change, and the undo of one). Its editor saves often, and each
-    // snapshot would push an older one out of the per-item cap.
+    // Any other item is snapshotted only when the caller names the save
+    // (an AI change and the undo of one, or a field rename carried into
+    // it). Its editor saves often, and each snapshot would push an older
+    // one out of the per-item cap.
     if (
       input.data !== undefined &&
-      (item.type === 'data_layer' ||
-        (opts.snapshotNote !== undefined && (item.type === 'map' || item.type === 'web_app')))
+      (item.type === 'data_layer' || opts.snapshotNote !== undefined)
     ) {
       await this.snapshots.snapshot(id, user.id, opts.snapshotNote ?? 'pre-update');
     }
@@ -5720,6 +5766,145 @@ export class ItemsService {
     }
 
     return publicDeps.filter((d) => !stillNeeded.has(d.id));
+  }
+
+  /**
+   * Carry a layer field rename into the items that name the field: maps,
+   * forms, editors, apps and geocoders. Each is saved through the ordinary
+   * update, so it needs edit access, keeps an undo snapshot, and goes
+   * through the same checks as any save, and it is saved only if nobody
+   * changed it since it was read. Only items the caller can see are
+   * listed; the ones they cannot see are counted. What cannot be saved is
+   * returned in `skipped` with the reason; items of a kind this does not
+   * follow (derived layers, report and print templates, tools, scripts)
+   * that still seem to use the old name come back in `review`.
+   *
+   * Safe to run twice: once the names have moved, nothing matches.
+   */
+  async renameFieldInReferences(
+    user: AuthUser,
+    args: { itemId: string; layerId: string; from: string; to: string; onlyLayer: boolean },
+  ): Promise<{
+    updated: Array<{ id: string; title: string; type: string; changes: string[] }>;
+    skipped: Array<{ id: string; title: string; type: string; reason: string }>;
+    review: Array<{ id: string; title: string; type: string }>;
+    hidden: number;
+  }> {
+    const select = { id: true, type: true, title: true, data: true, updatedAt: true } as const;
+    const rows = await this.prisma.item.findMany({
+      where: {
+        orgId: user.orgId,
+        deletedAt: null,
+        type: { in: [...FIELD_REFERENCE_ITEM_TYPES] },
+        NOT: { id: args.itemId },
+      },
+      select,
+    });
+    const updated: Array<{ id: string; title: string; type: string; changes: string[] }> = [];
+    const skipped: Array<{ id: string; title: string; type: string; reason: string }> = [];
+    const review: Array<{ id: string; title: string; type: string }> = [];
+    const hiddenIds = new Set<string>();
+    const handled = new Set<string>();
+    // A derived layer that passes the field through has it under the new
+    // name too, so what reads the derived layer is carried the same way.
+    const queue: Array<{ itemId: string; layerId: string; onlyLayer: boolean; from: string; to: string }> = [
+      { itemId: args.itemId, layerId: args.layerId, onlyLayer: args.onlyLayer, from: args.from, to: args.to },
+    ];
+    const skippedIds = new Set<string>();
+    for (let q = 0; q < queue.length && q < 20; q += 1) {
+      const target = queue[q]!;
+      const wanted = target.itemId.toLowerCase();
+      const referencing = rows.filter(
+        (r) => r.id !== target.itemId && referencedItemIds(r).includes(wanted),
+      );
+      // Titles of items the caller cannot see stay out of the answer.
+      const visibleIds = new Set(
+        referencing.length === 0
+          ? []
+          : (
+              await this.prisma.item.findMany({
+                where: { id: { in: referencing.map((r) => r.id) }, ...this.sharing.visibleWhere(user) },
+                select: { id: true },
+              })
+            ).map((r) => r.id),
+      );
+      for (const first of referencing) {
+        if (!visibleIds.has(first.id)) {
+          hiddenIds.add(first.id);
+          continue;
+        }
+        // One item can read two renamed layers (a map of a layer and of its
+        // derived layer); each pass rewrites what is left in the latest copy.
+        const brief = { id: first.id, title: first.title, type: String(first.type) };
+        if (!REWRITTEN_TYPES.has(String(first.type))) {
+          if (!handled.has(first.id) && mentionsOldName(first.data, args.from)) review.push(brief);
+          handled.add(first.id);
+          continue;
+        }
+        let row = first;
+        const prior = updated.find((u) => u.id === first.id);
+        if (prior) {
+          const fresh = await this.prisma.item.findFirst({ where: { id: first.id, deletedAt: null }, select });
+          if (fresh) row = fresh;
+        }
+        let done = false;
+        for (let attempt = 0; attempt < 2 && !done; attempt += 1) {
+          const out = rewriteFieldReferences({ type: String(row.type), data: row.data }, target);
+          // Whatever reads this derived layer sees the column under its new name.
+          if (attempt === 0) {
+            for (const c of out.carryOn ?? []) {
+              if (!queue.some((x) => x.itemId === row.id && x.from === c.from)) {
+                queue.push({ itemId: row.id, layerId: '', onlyLayer: true, from: c.from, to: c.to });
+              }
+            }
+          }
+          // A derived layer keeps its output columns in its saved data, which only
+          // a save recomputes, and a layer chained on it validates against that.
+          // So one that carries the field on is saved even when its steps do not
+          // name it.
+          const refresh = !out.changed && (out.carryOn?.length ?? 0) > 0;
+          if (!out.changed && !refresh) break;
+          try {
+            await this.update(
+              user,
+              row.id,
+              { data: out.data as Prisma.InputJsonValue, expectedUpdatedAt: row.updatedAt.toISOString() },
+              { snapshotNote: `before field "${args.from}" was renamed to "${args.to}"` },
+            );
+            const notes = out.changed ? out.changes : ['output refreshed'];
+            if (prior) prior.changes.push(...notes);
+            else updated.push({ ...brief, changes: notes });
+            done = true;
+          } catch (err) {
+            if (err instanceof ConflictException && attempt === 0) {
+              // Saved by someone else since it was read: read it again once.
+              const fresh = await this.prisma.item.findFirst({ where: { id: row.id, deletedAt: null }, select });
+              if (fresh) {
+                row = fresh;
+                continue;
+              }
+            }
+            if (!skippedIds.has(row.id)) skipped.push({
+              ...brief,
+              reason:
+                err instanceof ForbiddenException
+                  ? refresh
+                    ? 'Its output still lists the old name; its owner should open and save it.'
+                    : 'You cannot edit it.'
+                  : err instanceof ConflictException
+                    ? 'It changed while the field was being renamed.'
+                    : err instanceof Error
+                      ? err.message
+                      : 'It could not be saved.',
+            });
+            skippedIds.add(row.id);
+            done = true;
+          }
+        }
+      }
+    }
+    const hidden = hiddenIds.size;
+    return { updated, skipped, review, hidden };
   }
 
   /**

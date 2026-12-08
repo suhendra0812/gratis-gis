@@ -56,7 +56,7 @@ struct QuestionBody: View {
             .id(path)
         case .photo where host.photos != nil && controller.session.blobIds.contains(q.id):
             if let photos = host.photos {
-                PhotoQuestionView(label: label, ids: AnswerCodec.toBlobIds(value), enabled: enabled, photos: photos, questionKey: q.id) { ids, facts in
+                PhotoQuestionView(label: label, ids: AnswerCodec.toBlobIds(value), enabled: enabled, photos: photos, questionKey: q.id, maxCount: q.maxCount) { ids, facts in
                     controller.setBlobs(q.id, ids: ids, facts: facts)
                 }
             }
@@ -119,6 +119,9 @@ struct TextQuestionView: View {
             Text(verbatim: label).font(FieldFont.label).foregroundStyle(Contour.ink)
             if question.kind == .multiline {
                 TextEditor(text: text)
+                    .scrollContentBackground(.hidden)
+                    .background(Contour.surface1, in: RoundedRectangle(cornerRadius: Radius.md))
+                    .foregroundStyle(Contour.ink)
                     .frame(minHeight: 96)
                     .overlay(RoundedRectangle(cornerRadius: Radius.md).stroke(Contour.muted.opacity(0.4)))
                     .disabled(!enabled)

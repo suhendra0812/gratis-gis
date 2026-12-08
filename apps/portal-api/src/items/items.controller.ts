@@ -92,6 +92,7 @@ import {
 import { PrismaService } from '../prisma/prisma.service.js';
 import { LastUsageStamp } from './last-usage-stamp.js';
 import { AllowWhenReadOnly } from '../org-state/allow-when.decorator.js';
+import { GuestAllowed } from '../auth/guest-allowed.decorator.js';
 
 class CreateItemDto {
   @IsEnum(ITEM_TYPES) type!: ItemType;
@@ -449,6 +450,17 @@ export class ItemsController {
     ) as unknown as Promise<T[]>;
   }
 
+  /**
+   * What other people shared with this person, directly or through a
+   * group: the home page of a guest, who has no lists of the
+   * organization. Titles and types only.
+   */
+  @GuestAllowed()
+  @Get('shared-with-me')
+  sharedWithMe(@CurrentUser() user: AuthUser) {
+    return this.items.sharedWithMe(user);
+  }
+
   // NOTE: /items/trash must be declared before /items/:id so Nest's
   // route matcher doesn't try to treat "trash" as an id parameter.
   @Get('trash')
@@ -540,6 +552,7 @@ export class ItemsController {
    *
    * MUST stay above `@Get(':id')`; see the note on /items/trash.
    */
+  @GuestAllowed()
   @Get('permissions')
   async permissionsBatch(
     @CurrentUser() user: AuthUser,
@@ -590,6 +603,7 @@ export class ItemsController {
     return out;
   }
 
+  @GuestAllowed()
   @Get(':id')
   async get(@CurrentUser() user: AuthUser, @Param('id', ITEM_ID) id: string) {
     const stored = await this.items.getForReader(user, id);
@@ -654,6 +668,7 @@ export class ItemsController {
   @Public()
   // Tighter than the global 300/min: SVG render + optional outbound
   // image inline (SEC-thumbnail-svg-throttle).
+  @GuestAllowed()
   @Throttle({ default: { ttl: 60_000, limit: 60 } })
   @Get(':id/thumbnail.svg')
   async thumbnailSvg(
@@ -761,6 +776,7 @@ export class ItemsController {
     }
   }
 
+  @GuestAllowed()
   @Get(':id/permissions')
   async permissions(
     @CurrentUser() user: AuthUser,
@@ -866,6 +882,7 @@ export class ItemsController {
    */
   @Get(':id/geojson')
   // The server-side print reads layer data here (print-read-credential.ts).
+  @GuestAllowed()
   @PrintReadable()
   async geojson(
     @CurrentUser() user: AuthUser,
@@ -919,6 +936,7 @@ export class ItemsController {
    * data extract). External clients fetching a layer URL still
    * hit the real per-layer auth check.
    */
+  @GuestAllowed()
   @Get(':id/web-map.json')
   async webMapJson(
     @CurrentUser() user: AuthUser,

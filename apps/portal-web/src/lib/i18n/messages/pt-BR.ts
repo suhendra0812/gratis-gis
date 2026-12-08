@@ -164,6 +164,12 @@ export const ptBR: Partial<CatalogShape> = {
       support: { title: 'Pacote de suporte', desc: 'Um arquivo com versões e contagens para pedir ajuda. Os segredos são removidos.' },
     },
   },
+  sharedWithMe: {
+    nav: 'Compartilhado comigo',
+    title: 'Compartilhado comigo',
+    emptyTitle: 'Nada foi compartilhado com você ainda',
+    emptyBody: 'Quando alguém compartilhar um mapa, uma camada ou um aplicativo com você, ele aparece aqui.',
+  },
   nav: {
     items: 'Itens',
     home: 'Início',
@@ -2768,7 +2774,17 @@ export const ptBR: Partial<CatalogShape> = {
     structureIntro:
       'Edite camadas, campos, domínios e restrições aqui. Salvar grava o esquema e inicia a importação do arquivo que você acabou de adicionar. Explorar as linhas continua na aba Dados.',
     renameNote:
-      "Salvar renomeia {names}. Os valores passam para o novo nome. Mapas, pop-ups, filtros e formulários que citam o nome antigo precisam ser atualizados.",
+      "Salvar renomeia {names}. Os valores passam para o novo nome, e os mapas, formulários, editores, aplicativos e geocodificadores que usam o nome antigo são atualizados. Feche antes outros editores abertos desses itens, ou um salvamento posterior pode restaurar o nome antigo.",
+    renameDone:
+      "Também atualizado: {list}.",
+    renameSkipped:
+      "Não foi possível atualizar {list}. Abra-os e troque o nome antigo manualmente.",
+    renameReview:
+      "Podem ainda usar o nome antigo: {list}. Verifique (um nome curto como \"id\" pode coincidir com algo não relacionado).",
+    renameHidden:
+      "Outros itens que você não pode ver também usam esta camada ({n}). Peça aos donos que os atualizem.",
+    renameFailed:
+      "Os valores foram movidos, mas os outros itens que usam este campo não puderam ser verificados. Procure o nome antigo manualmente em seus mapas, formulários e aplicativos.",
     pendingImportNote:
       'Salve o esquema para carregar as feições do arquivo. Até isso terminar, a camada não tem linhas.',
     dataTitle: 'Dados da camada',
@@ -4401,16 +4417,47 @@ export const ptBR: Partial<CatalogShape> = {
     wrongHostRestart:
       'Mantenha os volumes. A próxima inicialização atualiza o Keycloak. Para HTTPS no Tailscale, use o nome MagicDNS com https:// e o Tailscale Serve. Um IP da tailnet continua em http:// com a porta.',
   },
+  /** Inviting people by e-mail, and accepting an invitation. */
+  orgInvites: {
+    title: 'Convidar pessoas para esta organização',
+    body: 'Elas recebem um e-mail com um link. Entram com esse endereço e ingressam com o papel que você escolher. O link vale por 14 dias.',
+    email: 'Endereço de e-mail',
+    role: 'Papel',
+    roleViewer: 'Leitor',
+    roleContributor: 'Colaborador',
+    roleAdmin: 'Administrador',
+    roleGuest: 'Convidado (vê apenas o que é compartilhado com ele)',
+    guestUnavailable: 'Convidados ainda não estão disponíveis nesta instalação.',
+    guestLimit: 'Esta organização atingiu o limite de convidados.',
+    send: 'Enviar convite',
+    sending: 'Enviando...',
+    sent: 'Convite enviado, a menos que a pessoa já seja membro.',
+    failed: 'O convite não foi enviado. Verifique se o e-mail está configurado e tente novamente.',
+    pendingTitle: 'Aguardando aceitação',
+    pendingExpires: 'Expira em {date}',
+    revoke: 'Revogar',
+    revokeFailed: 'Não foi possível revogar o convite. Tente novamente.',
+    acceptTitleGeneric: 'Ingressar nesta organização',
+    acceptBody: 'Você foi convidado a ingressar nesta organização. Ao aceitar, sua conta é adicionada a ela. Entre com o endereço de e-mail para o qual o convite foi enviado.',
+    acceptButton: 'Aceitar convite',
+    acceptWorking: 'Ingressando...',
+    acceptDone: 'Você ingressou. Redirecionando...',
+    acceptInvalid: 'Este convite não é válido. Ele pode ter expirado, já ter sido usado ou ter sido enviado para outro endereço de e-mail. Peça a quem convidou que envie um novo.',
+    acceptError: 'Algo deu errado. Tente novamente em instantes.',
+    acceptNoToken: 'Este link está sem o código do convite. Abra novamente o link do e-mail.',
+  },
   /** Addresses that belong to one organization each. */
   orgAddress: {
+    switchTitle: 'Suas organizações',
     mismatchTitle:
-      'Você entrou em outra organização',
+      'Você não é membro desta organização',
     mismatchBody:
       'Este endereço pertence a uma organização diferente da sua conta. Sua conta está em {org}.',
     mismatchBodyGeneric:
       'Este endereço pertence a uma organização diferente da sua conta.',
     mismatchGo:
       'Ir para a sua organização',
+    mismatchVisitor: 'Ver como visitante',
     mismatchSignOut:
       'Sair',
     notFoundTitle:
@@ -4427,6 +4474,9 @@ export const ptBR: Partial<CatalogShape> = {
       'Enviar o link',
     findDone:
       'Se esse e-mail pertencer a uma conta, uma mensagem está a caminho.',
+    mismatchPick: 'Sua conta pertence a estas organizações. Abra uma:',
+    mismatchNone: 'Sua conta ainda não é membro de nenhuma organização. Peça a um administrador da organização que convide você e depois abra o link do convite.',
+    findSignIn: 'Já tem uma conta? Entrar',
   },
   adminSecurity: {
     embedTitle:

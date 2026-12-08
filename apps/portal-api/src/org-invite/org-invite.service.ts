@@ -14,6 +14,7 @@ import type { OrgRole } from '@prisma/client';
 import { isAdminTierLocked } from '../admin/admin-tier-lock.js';
 import type { AuthUser } from '../auth/auth-sync.service.js';
 import type { KeycloakClaims } from '../auth/jwt.strategy.js';
+import { assertMayHaveGuest } from '../common/guest-role.js';
 import { runAsOrg } from '../common/tenant-context.js';
 import { orgBaseUrl, type RequestHost } from '../common/tenant-host.js';
 import { EmailTransport } from '../notifications/email-transport.js';
@@ -58,6 +59,7 @@ export class OrgInviteService {
         'This portal is in public-testing mode; new admin accounts cannot be created.',
       );
     }
+    await assertMayHaveGuest(this.prisma, me.orgId, role);
     // Fails the same way for every address, so it reveals nothing.
     if (!(await this.mail.isAvailable())) {
       throw new ServiceUnavailableException(
@@ -94,13 +96,18 @@ export class OrgInviteService {
       if ((err as { code?: string }).code === 'P2002') return;
       throw err;
     }
+    const org = await this.prisma.organization.findFirst({
+      where: { id: me.orgId },
+      select: { name: true },
+    });
+    const orgName = (org?.name ?? '').trim() || me.orgSlug;
     const link = `${orgBaseUrl(me.orgSlug)}/invite/accept?token=${encodeURIComponent(token)}`;
     try {
       await this.mail.send({
         to: email,
-        subject: 'You are invited to join an organization',
+        subject: `You are invited to join ${orgName}`.replace(/[\r\n]+/g, ' '),
         text: [
-          'You have been invited to join an organization.',
+          `You have been invited to join ${orgName}.`,
           '',
           `Open this link and sign in with ${email} to accept:`,
           link,
@@ -108,7 +115,7 @@ export class OrgInviteService {
           'The link works for 14 days. If you did not expect this, you can ignore this message.',
         ].join('\n'),
         html:
-          '<p>You have been invited to join an organization.</p>' +
+          `<p>You have been invited to join ${escapeHtml(orgName)}.</p>` +
           `<p>Open this link and sign in with ${escapeHtml(email)} to accept:</p>` +
           `<p><a href="${escapeHtml(link)}">${escapeHtml(link)}</a></p>` +
           '<p>The link works for 14 days. If you did not expect this, you can ignore this message.</p>',

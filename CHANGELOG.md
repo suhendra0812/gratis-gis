@@ -6,6 +6,11 @@ versioning policy is in [docs/VERSIONING.md](./docs/VERSIONING.md).
 
 ## [Unreleased]
 
+- Renaming a layer field now also carries into derived layers and report templates. A derived layer's filter and calculate expressions, buffer, top-n and contour fields, aggregate group-by and measured fields, and the columns a join keeps follow the new name, up to a step that defines that name afresh. A derived layer that passes the field through carries the rename on to the maps, apps and further derived layers built on it. A report template's `{{field}}` placeholders and expressions follow too. Tools and scripts that still seem to use the old name are listed for you to check; print templates carry no field names.
+- Renaming a layer field no longer stops at 100,000 features. The layer is read and rewritten a page at a time, so a layer of any size can be renamed; a very large one takes a while, and if the request times out the rename keeps going, and saving again finishes any rows left.
+- Renaming a layer field now carries through to what uses it. After the values move, maps (symbology, filters, time filters, popups, labels, search, expression fields and relates), forms (the question's column), editors (editable fields and feature templates), apps (source filters and the widgets that read the layer) and geocoders (search fields, result fields and label) follow the new name, each saved with an undo snapshot and only if nobody changed it meanwhile. After saving you see what was updated and what could not be, and which derived-layer, report, print, tool and script items still seem to use the old name so you can fix them by hand; items you cannot see are counted, not named. The layer's own tile field list follows the rename too.
+- Field app (browser): the centre pin took the colour of a layer's first category, not of the one picked, on a layer with a unique-values renderer. It now takes the picked category's colour (and a copied feature's own category).
+- Field app (browser): the pin could not snap onto the line or polygon still being drawn, so a line could not end on its own first vertex. It now snaps to that shape's earlier vertices and edges as well.
 - Database: a user record now has an optional `subject` (the sign-in's identifier, filled in the next time the person signs in), and a username is unique within an organization instead of across the whole install. A single-organization install behaves as before: sign-in still finds a person by username first, so it keeps one record per username.
 - Android field app: deleting a feature that has related records now says which go with it ("Sampling visits (3)") and asks to Delete all; the portal deletes them together, and records added on the phone and not sent are dropped with it. A related table set to refuse such a delete says so instead. A related point layer can be added to from its feature's details: the point starts at the GPS fix (or on the feature) on the map with its form open. Chips at the top of the details jump to each related table. A related table on a feature the map shows for reference only no longer offers Add.
 - Date fields: a date field can now include the time of day. Turn on Include time in the field's settings when you build a data layer. The value is stored with the device's UTC offset (for example 2026-12-06T14:40:00-05:00), so it names one moment, and each person sees it in their own time zone. The web editors, the browser field app and the Android field app show a date and time picker for such a field. Dates already stored stay as they are, and a field without the switch is unchanged. A write through the API to a field with a time must include an offset (or Z).
@@ -155,16 +160,6 @@ Patch release.
   date and time (**Default value** in the designer). A new response
   opens with it filled in, in local time, and the respondent can still
   change it. Editing an existing field record keeps its own value.
-- Field app: edit, delete and related records the way the map
-  builder does. A feature's details offer **Zoom to**, **Edit**,
-  **Copy** and **Delete**. The edit form loads the row from the
-  portal, lets you drag the shape on the map, and **Update** sends
-  only the changed fields plus the moved shape; **Delete** sits at its
-  foot. Related records open inside the feature's form (update,
-  delete, add with the link set), and **Back** keeps the feature's
-  unsaved edits. Offline, edits and deletes queue; a record with
-  unsynced edits always goes through the queue, and one captured and
-  deleted before it synced never reaches the server.
 - Map builder: a **Source** tab in a layer's settings, after
   Actions. It shows where the layer's data comes from (data layer and
   sublayer, ArcGIS service, GeoJSON URL, PostGIS table, point cloud,
@@ -220,10 +215,6 @@ Patch release.
 
 ### Changed
 
-- Field app: **+** opens a point feature's form straight away, at the
-  GPS fix or the map centre; the "Add at center" step is gone. The
-  header, GPS strip, layers, search, zoom and locate stay up while a
-  form is open.
 - Map builder: the toolbar's **Edit shape** tool is now **Edit
   feature**. Clicking a feature opens the Edit feature panel, where
   the shape is edited alongside the attributes, instead of a
@@ -249,15 +240,6 @@ Patch release.
   Its storage link only answers after the submission is saved, so the
   preview, the audio and video length check and a redrawn signature
   now use the file already on the device.
-- Field app: the compass button follows the map's bearing and resets
-  it; it subscribed to a map that did not exist yet when it mounted.
-- Field app: the feature details sheet, the add and edit form and the
-  template picker no longer close by themselves right after opening.
-  A sheet popped its history entry asynchronously when it closed, and
-  the next sheet heard that pop as the back button: in development
-  (React StrictMode) every sheet closed about 50 ms after a tap, and
-  in any build the form opened from a feature's Edit or from the
-  picker closed at once, so features could not be added or edited.
 - Translated plurals with an exact case (`=0`) or a placeholder inside
   a case showed their raw `{count, plural, ...}` text, as in the
   PostGIS connection's table preview.

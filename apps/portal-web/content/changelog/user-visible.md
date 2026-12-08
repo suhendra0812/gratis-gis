@@ -73,9 +73,6 @@ A map popup can show a feature's photos, signatures and files, as a gallery of t
 ## 2026-11-06 - Dates that start at today
 A date or time question in a form can start with the current date and time already filled in. Respondents can still change it.
 
-## 2026-11-06 - Edit and delete features in the field app
-In the field app, tap a feature to zoom to, edit, copy or delete it. Move its point or reshape it with the centre pin, and add, edit or delete its related records without leaving the form. It all works offline and syncs later. The compass can turn the map with the way you face.
-
 ## [1.7.0] - 2026-11-23
 
 ## 2026-11-23 - Reports for each feature or form submission

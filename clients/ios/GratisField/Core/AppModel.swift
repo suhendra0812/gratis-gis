@@ -115,6 +115,22 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// The rows of Saved today and My submissions for a collection: this phone's own saves since a time, each with where it
+    /// is on its way to the portal.
+    func recentLoader() -> RecentLoader {
+        let db = database
+        return { [weak self] collectionId, since in
+            guard let self, let scope = await self.accountScope() else { return [] }
+            let stamp = SubmissionRecord.stamp(since)
+            let saved = (try? await db.submissions(collectionId: collectionId, since: stamp)) ?? []
+            let queue = (try? await db.queuedRows(collectionId: collectionId)) ?? []
+            let blobs = (try? await db.blobs(collectionId: collectionId)) ?? []
+            let layers = (try? await db.layers(collectionId: collectionId)) ?? []
+            let labels = Dictionary(layers.map { ("\($0.dataLayerId)/\($0.layerKey)", $0.label) }, uniquingKeysWith: { a, _ in a })
+            return RecentModel.rows(saved: saved, queue: queue, blobs: blobs, labels: labels, scope: scope, since: since)
+        }
+    }
+
     /// What the map needs to add features: the receiver, the engine-backed rules, and each collection's layers
     /// that take a new feature. Nil only when the engine bundle cannot be read.
     func makeCaptureSupport(settings: AppSettings) -> CaptureSupport? {
@@ -150,7 +166,30 @@ final class AppModel: ObservableObject {
                       }) else { throw FormEngineError(message: "This layer is no longer on the device.") }
                 let setup = FormCaptureSetup(collection: collection, layer: layer, scope: scope, featureId: placed.id,
                                              geometry: placed.geometry, fix: placed.fix)
-                return try await FormCaptureModel.prepare(setup, db: db, engine: engine, userRequiredM: { settings.gpsRequiredM }, blobs: blobStore)
+                let model = try await FormCaptureModel.prepare(setup, db: db, engine: engine, userRequiredM: { settings.gpsRequiredM }, blobs: blobStore)
+                return await self.withPhotoEnvironment(model, settings: settings)
+            },
+            details: { collectionId, layerId, globalId in
+                // `layerId` is `dataLayerId/layerKey`; a layer key never holds a slash.
+                guard let slash = layerId.lastIndex(of: "/") else { return nil }
+                let dataLayerId = String(layerId[..<slash]), layerKey = String(layerId[layerId.index(after: slash)...])
+                guard let layer = try? await db.layers(collectionId: collectionId).first(where: { $0.dataLayerId == dataLayerId && $0.layerKey == layerKey })
+                else { return nil }
+                let queued = ((try? await db.queuedRows(collectionId: collectionId)) ?? []).last {
+                    $0.globalId == globalId && $0.dataLayerId == dataLayerId && $0.layerKey == layerKey && $0.op != "delete"
+                }
+                var props = queued?.propertiesJson.flatMap { JSONValue.parse($0) }
+                var geometry = queued?.geometryJson.flatMap { JSONValue.parse($0) }
+                if props == nil || geometry == nil {
+                    let row = try? await db.feature(collectionId: collectionId, dataLayerId: dataLayerId, layerKey: layerKey, globalId: globalId)
+                    let feature = row.flatMap { JSONValue.parse($0.featureJson) }
+                    if queued == nil && feature == nil { return nil }
+                    props = props ?? feature?["properties"]
+                    geometry = geometry ?? feature?["geometry"]
+                }
+                let fields = await FeatureReadout.fields(layer: layer, properties: props, db: db, engine: engine)
+                return FeatureDetails.build(globalId: globalId, layerLabel: layer.label, fieldsJson: layer.fieldsJson, fields: fields,
+                                            properties: props, geometry: geometry, queued: queued != nil)
             },
             drafts: { [weak self] collectionId in
                 guard let self, let scope = await self.accountScope() else { return [] }
@@ -174,7 +213,8 @@ final class AppModel: ObservableObject {
                     collection: collection, layer: layer, scope: scope, featureId: draft.id,
                     geometry: draft.geometryJson.flatMap { JSONValue.parse($0) },
                     fix: draft.gpsFixJson.flatMap { JSONValue.parse($0) }.flatMap { GpsFix(engineJSON: $0) })
-                return try await FormCaptureModel.prepare(setup, db: db, engine: engine, draft: draft, userRequiredM: { settings.gpsRequiredM }, blobs: blobStore)
+                let model = try await FormCaptureModel.prepare(setup, db: db, engine: engine, draft: draft, userRequiredM: { settings.gpsRequiredM }, blobs: blobStore)
+                return await self.withPhotoEnvironment(model, settings: settings)
             },
             discardDraft: { id in
                 // The files held for the feature go with it.
@@ -185,6 +225,19 @@ final class AppModel: ObservableObject {
             },
             syncSoon: { [weak self] in self?.syncSoon() },
             userRequiredM: { settings.gpsRequiredM })
+    }
+
+    /// Give a form's photos the live position, the receiver and the gallery copy switch.
+    private func withPhotoEnvironment(_ model: FormCaptureModel, settings: AppSettings) -> FormCaptureModel {
+        model.photos?.environment = PhotoSupport.Environment(
+            // Never an old or a coarse fix: it would put the wrong site on the picture.
+            liveFix: { [location] in PhotoSupport.usableFix(location.fix, permission: location.permission) },
+            hold: { [location] in
+                location.requestPermission()
+                return location.hold()
+            },
+            copyToGallery: { [settings] in settings.saveToGallery })
+        return model
     }
 
     /// The offline areas screen's model for one collection.

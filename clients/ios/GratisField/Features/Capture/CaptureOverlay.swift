@@ -9,6 +9,7 @@ struct CaptureOverlay: View {
     /// Where the map is looking, for the crosshair commit.
     let center: LatLon?
     @State private var fastHold: LocationHold?
+    @EnvironmentObject private var settings: AppSettings
 
     var body: some View {
         ZStack {
@@ -57,21 +58,18 @@ struct CaptureOverlay: View {
 
     private var addButton: some View {
         HStack {
-            Spacer()
-            Button {
-                // The first tap on Add is when the system asks to read the location, not at launch.
-                location.requestPermission()
-                model.start()
-            } label: {
-                Label(String(localized: "capture_add"), systemImage: "plus")
-                    .font(FieldFont.rowTitle)
-                    .padding(.horizontal, Spacing.s16).padding(.vertical, Spacing.s12)
-                    .background(Contour.info, in: Capsule())
-                    .foregroundStyle(.white)
-            }
-            .accessibilityIdentifier("capture.add")
+            if settings.leftHanded { addFab; Spacer() } else { Spacer(); addFab }
         }
         .padding(Spacing.s16)
+    }
+
+    private var addFab: some View {
+        AddFab(label: "capture_add") {
+            // The first tap on Add is when the system asks to read the location, not at launch.
+            location.requestPermission()
+            model.start()
+        }
+        .accessibilityIdentifier("capture.add")
     }
 
     // MARK: placing
@@ -183,6 +181,7 @@ struct CaptureOverlay: View {
         }
         .padding(Spacing.s12)
         .background(.regularMaterial)
+        .background(GeometryReader { Color.clear.preference(key: PlacingBarHeightKey.self, value: $0.size.height) })
     }
 
     @ViewBuilder
@@ -206,22 +205,29 @@ struct CaptureOverlay: View {
 private struct TemplatePicker: View {
     @ObservedObject var model: CaptureModel
 
+    /// What to add: one outlined full-width button per layer, "{layer} · {kind}", and Cancel (Android's picker).
     var body: some View {
-        NavigationStack {
-            List(model.templates) { t in
-                Button {
-                    model.choose(t)
-                } label: {
-                    HStack {
-                        Text(verbatim: t.label).font(FieldFont.rowTitle).foregroundStyle(Contour.ink)
-                        Spacer()
-                        Text(Self.kindName(t.kind)).font(FieldFont.secondary).foregroundStyle(Contour.muted)
+        ScrollView {
+            VStack(spacing: Spacing.s8) {
+                Text("capture_pick_title").font(FieldFont.title).foregroundStyle(Contour.ink)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.bottom, Spacing.s4)
+                    .accessibilityAddTraits(.isHeader)
+                ForEach(model.templates) { t in
+                    Button {
+                        model.choose(t)
+                    } label: {
+                        Text(verbatim: t.label + " \u{00B7} ").font(FieldFont.rowTitle) + Text(Self.kindName(t.kind)).font(FieldFont.rowTitle)
                     }
+                    .buttonStyle(SecondaryButtonStyle())
                 }
+                Button(String(localized: "capture_cancel")) { model.cancel() }
+                    .font(FieldFont.rowTitle).foregroundStyle(Contour.accent)
+                    .frame(maxWidth: .infinity, minHeight: Spacing.touchTarget, alignment: .trailing)
             }
-            .navigationTitle(Text("capture_pick_title"))
-            .navigationBarTitleDisplayMode(.inline)
+            .padding(Spacing.s24)
         }
+        .background(Contour.surface1)
     }
 
     private static func kindName(_ k: GeometryKind) -> LocalizedStringKey {

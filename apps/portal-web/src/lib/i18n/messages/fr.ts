@@ -166,6 +166,12 @@ export const fr: Partial<CatalogShape> = {
       support: { title: 'Paquet d’assistance', desc: 'Un fichier de versions et de comptages à joindre à une demande d’aide. Les secrets sont retirés.' },
     },
   },
+  sharedWithMe: {
+    nav: 'Partagé avec moi',
+    title: 'Partagé avec moi',
+    emptyTitle: 'Rien n\'est encore partagé avec vous',
+    emptyBody: 'Quand quelqu\'un partage une carte, une couche ou une application avec vous, elle apparaît ici.',
+  },
   nav: {
     items: 'Éléments',
     home: 'Accueil',
@@ -2779,7 +2785,17 @@ export const fr: Partial<CatalogShape> = {
     structureIntro:
       'Modifiez ici les couches, les champs, les domaines et les contraintes. Enregistrer stocke le schéma et lance l’import du fichier que vous venez d’ajouter. La consultation des lignes reste dans l’onglet Données.',
     renameNote:
-      "L'enregistrement renomme {names}. Les valeurs passent au nouveau nom. Les cartes, fenêtres contextuelles, filtres et formulaires qui citent l'ancien nom doivent être mis à jour.",
+      "L'enregistrement renomme {names}. Les valeurs passent au nouveau nom, et les cartes, formulaires, éditeurs, applications et géocodeurs qui utilisent l'ancien nom sont mis à jour. Fermez d'abord les autres éditeurs ouverts de ces éléments, sinon un enregistrement ultérieur peut rétablir l'ancien nom.",
+    renameDone:
+      "Également mis à jour : {list}.",
+    renameSkipped:
+      "Impossible de mettre à jour {list}. Ouvrez-les et changez l'ancien nom à la main.",
+    renameReview:
+      "Utilisent peut-être encore l'ancien nom : {list}. À vérifier (un nom court comme « id » peut correspondre à autre chose).",
+    renameHidden:
+      "D'autres éléments que vous ne pouvez pas voir utilisent aussi cette couche ({n}). Demandez à leurs propriétaires de les mettre à jour.",
+    renameFailed:
+      "Les valeurs ont été déplacées, mais les autres éléments qui utilisent ce champ n'ont pas pu être vérifiés. Cherchez l'ancien nom à la main dans vos cartes, formulaires et applications.",
     pendingImportNote:
       'Enregistrez le schéma pour charger les entités du fichier. Tant que ce n’est pas fini, la couche n’a pas de lignes.',
     dataTitle: 'Données de la couche',
@@ -4411,16 +4427,47 @@ export const fr: Partial<CatalogShape> = {
     wrongHostRestart:
       'Conservez les volumes. Le prochain démarrage met Keycloak à jour. Pour le HTTPS Tailscale, utilisez le nom MagicDNS avec https:// et Tailscale Serve. Une IP du tailnet reste en http:// avec le port.',
   },
+  /** Inviting people by e-mail, and accepting an invitation. */
+  orgInvites: {
+    title: 'Inviter des personnes dans cette organisation',
+    body: 'Elles reçoivent un e-mail avec un lien. Elles se connectent avec cette adresse et rejoignent l\'organisation avec le rôle choisi. Le lien est valable 14 jours.',
+    email: 'Adresse e-mail',
+    role: 'Rôle',
+    roleViewer: 'Lecteur',
+    roleContributor: 'Contributeur',
+    roleAdmin: 'Administrateur',
+    roleGuest: 'Invité (voit seulement ce qui est partagé avec lui)',
+    guestUnavailable: 'Les invités ne sont pas encore disponibles sur cette installation.',
+    guestLimit: 'Cette organisation a atteint sa limite d\'invités.',
+    send: 'Envoyer l\'invitation',
+    sending: 'Envoi...',
+    sent: 'Invitation envoyée, sauf si cette personne est déjà membre.',
+    failed: 'L\'invitation n\'a pas abouti. Vérifiez que l\'envoi d\'e-mails est configuré, puis réessayez.',
+    pendingTitle: 'En attente d\'acceptation',
+    pendingExpires: 'Expire le {date}',
+    revoke: 'Révoquer',
+    revokeFailed: 'L\'invitation n\'a pas pu être révoquée. Réessayez.',
+    acceptTitleGeneric: 'Rejoindre cette organisation',
+    acceptBody: 'Vous avez été invité à rejoindre cette organisation. En acceptant, votre compte y est ajouté. Connectez-vous avec l\'adresse e-mail à laquelle l\'invitation a été envoyée.',
+    acceptButton: 'Accepter l\'invitation',
+    acceptWorking: 'Adhésion...',
+    acceptDone: 'Vous avez rejoint l\'organisation. Redirection...',
+    acceptInvalid: 'Cette invitation n\'est pas valide. Elle a peut-être expiré, déjà servi, ou été envoyée à une autre adresse e-mail. Demandez à la personne qui vous a invité d\'en envoyer une nouvelle.',
+    acceptError: 'Un problème est survenu. Réessayez dans un instant.',
+    acceptNoToken: 'Ce lien n\'a pas de code d\'invitation. Rouvrez le lien depuis l\'e-mail.',
+  },
   /** Addresses that belong to one organization each. */
   orgAddress: {
+    switchTitle: 'Vos organisations',
     mismatchTitle:
-      'Vous êtes connecté à une autre organisation',
+      'Vous n\'êtes pas membre de cette organisation',
     mismatchBody:
       'Cette adresse appartient à une autre organisation que votre compte. Votre compte est dans {org}.',
     mismatchBodyGeneric:
       'Cette adresse appartient à une autre organisation que votre compte.',
     mismatchGo:
       'Aller à votre organisation',
+    mismatchVisitor: 'Voir en tant que visiteur',
     mismatchSignOut:
       'Se déconnecter',
     notFoundTitle:
@@ -4437,6 +4484,9 @@ export const fr: Partial<CatalogShape> = {
       'Envoyer le lien',
     findDone:
       'Si cette adresse correspond à un compte, un message est en route.',
+    mismatchPick: 'Votre compte appartient à ces organisations. Ouvrez-en une :',
+    mismatchNone: 'Votre compte n\'est encore membre d\'aucune organisation. Demandez à un administrateur de l\'organisation de vous inviter, puis ouvrez le lien de l\'invitation.',
+    findSignIn: 'Vous avez déjà un compte ? Se connecter',
   },
   adminSecurity: {
     embedTitle:

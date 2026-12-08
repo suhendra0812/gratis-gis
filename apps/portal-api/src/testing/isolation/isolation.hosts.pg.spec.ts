@@ -24,7 +24,8 @@ import {
   type SuiteState,
 } from './suite.js';
 import { HostOrgResolver, isHostExemptPath } from '../../common/host-context.middleware.js';
-import { api, hostOf } from './seed.js';
+import { randomUUID } from 'node:crypto';
+import { api, hostOf, tokenFor } from './seed.js';
 import { signTestToken } from './harness.js';
 import { hashInviteToken } from '../../org-invite/org-invite.service.js';
 import { topicsFor } from './topics.js';
@@ -175,6 +176,178 @@ d(
         expect((await api(state.app.baseUrl, u, 'GET', '/api/items', undefined, { 'x-forwarded-host': hostOf(state.fx.A.slug) })).status).toBe(200);
         expect((await api(state.app.baseUrl, u, 'GET', '/api/items', undefined, { 'x-forwarded-host': hostOf(state.fx.B.slug) })).status).toBe(401);
         expect((await accept(u, state.fx.A.slug)).status).toBe(200);
+      });
+    });
+
+    describe('the users page, on member rows', () => {
+      const at = (key: 'A' | 'B') => ({ 'x-forwarded-host': hostOf(state.fx[key].slug) });
+
+      it('lists the members of the address org only, and reads no one of another org', async () => {
+        const list = await api(state.app.baseUrl, state.fx.A.users.admin, 'GET', '/api/admin/users', undefined, at('A'));
+        expect(list.status).toBe(200);
+        const ids = (list.body as Array<{ id: string }>).map((u) => u.id);
+        expect(ids).toEqual(expect.arrayContaining([state.fx.A.users.viewer.id, state.fx.A.users.admin.id]));
+        expect(ids).not.toContain(state.fx.B.users.viewer.id);
+        const other = await api(state.app.baseUrl, state.fx.A.users.admin, 'GET', `/api/admin/users/${state.fx.B.users.viewer.id}`, undefined, at('A'));
+        expect(other.status).toBe(404);
+      });
+
+      it('changes a role on this org row, refuses login fields, and cannot reach another org', async () => {
+        const id = state.fx.A.users.viewer.id;
+        const admin = state.fx.A.users.admin;
+        const ok = await api(state.app.baseUrl, admin, 'PATCH', `/api/admin/users/${id}`, { orgRole: 'contributor' }, at('A'));
+        expect(ok.status).toBe(200);
+        const back = await api(state.app.baseUrl, admin, 'PATCH', `/api/admin/users/${id}`, { orgRole: 'viewer' }, at('A'));
+        expect(back.status).toBe(200);
+        const login = await api(state.app.baseUrl, admin, 'PATCH', `/api/admin/users/${id}`, { email: 'x@example.test' }, at('A'));
+        expect(login.status).toBe(400);
+        const foreign = await api(state.app.baseUrl, admin, 'PATCH', `/api/admin/users/${state.fx.B.users.viewer.id}`, { orgRole: 'admin' }, at('A'));
+        expect(foreign.status).toBe(404);
+        const reset = await api(state.app.baseUrl, admin, 'POST', `/api/admin/users/${id}/reset-password`, {}, at('A'));
+        expect(reset.status).toBe(403);
+      });
+    });
+
+    describe('which organizations a login belongs to', () => {
+      const ask = (who: { token: string } | null, host: string) =>
+        api(state.app.baseUrl, who, 'GET', '/api/org-memberships', undefined, { 'x-forwarded-host': hostOf(host) });
+      const slugs = (r: { body: unknown }) =>
+        ((r.body as { organizations: Array<{ slug: string }> }).organizations ?? []).map((o) => o.slug).sort();
+
+      beforeAll(async () => {
+        // A member row learns its login on the first request at its
+        // address; the list reads by that login.
+        for (const [who, org] of [[state.fx.A.users.viewer, state.fx.A], [state.fx.B.users.admin, state.fx.B]] as const) {
+          await api(state.app.baseUrl, who, 'GET', '/api/users/me', undefined, { 'x-forwarded-host': hostOf(org.slug) });
+        }
+        // One login (the viewer of A) that is also a member of B.
+        await state.pool.query(
+          `INSERT INTO "user" (id, org_id, username, email, full_name, org_role, subject)
+           VALUES (gen_random_uuid(), $1, 'shared-login', 'shared-login@example.test', 'Shared Login', 'viewer', $2)`,
+          [state.fx.B.orgId, state.fx.A.users.viewer.id],
+        );
+      });
+
+      it('lists both organizations at either address and at the shared one', async () => {
+        const both = [state.fx.A.slug, state.fx.B.slug].sort();
+        const who = state.fx.A.users.viewer;
+        expect(slugs(await ask(who, state.fx.A.slug))).toEqual(both);
+        expect(slugs(await ask(who, 'app'))).toEqual(both);
+        // At the address of B, where the login is a member by its own row.
+        expect(slugs(await ask(who, state.fx.B.slug))).toEqual(both);
+      });
+
+      it('lists only the own organizations of another login, and nothing for a signed-out caller', async () => {
+        expect(slugs(await ask(state.fx.B.users.admin, 'app'))).toEqual([state.fx.B.slug]);
+        expect((await ask(null, 'app')).status).toBe(401);
+        expect((await ask(null, state.fx.A.slug)).status).toBe(401);
+      });
+
+      it('leaves out an organization where the member row is turned off', async () => {
+        await state.pool.query(`UPDATE "user" SET disabled_at = now() WHERE username = 'shared-login'`);
+        expect(slugs(await ask(state.fx.A.users.viewer, 'app'))).toEqual([state.fx.A.slug]);
+      });
+
+      it('gives the shared address nothing else', async () => {
+        const r = await api(state.app.baseUrl, state.fx.A.users.admin, 'GET', '/api/items', undefined, { 'x-forwarded-host': hostOf('app') });
+        expect(r.status).toBe(404);
+      });
+    });
+
+    describe('a guest, a member row with the guest role', () => {
+      const at = () => ({ 'x-forwarded-host': hostOf(state.fx.A.slug) });
+      let guest: { token: string; rowId: string };
+
+      beforeAll(async () => {
+        const subject = randomUUID();
+        const rowId = randomUUID();
+        await state.pool.query(
+          `INSERT INTO "user" (id, org_id, username, email, full_name, org_role, subject)
+           VALUES ($1, $2, 'outside-guest', 'outside-guest@example.test', 'Outside Guest', 'guest', $3)`,
+          [rowId, state.fx.A.orgId, subject],
+        );
+        guest = {
+          rowId,
+          token: tokenFor(
+            { id: subject, username: 'outside-guest', email: 'outside-guest@example.test', role: 'viewer', orgKey: 'A' },
+            state.fx.A.slug,
+          ),
+        };
+      });
+
+      const get = (who: { token: string }, path: string) =>
+        api(state.app.baseUrl, who, 'GET', path, undefined, at());
+
+      it('is a member at the address and can read its own profile', async () => {
+        const me = await get(guest, '/api/users/me');
+        expect(me.status).toBe(200);
+      });
+
+      it('cannot reach what is shared with the whole organization, though a member can', async () => {
+        const orgLayer = state.fx.A.items['data_layer:org']!;
+        const orgMap = state.fx.A.items['map:org'];
+        const viewer = state.fx.A.users.viewer;
+        expect((await get(viewer, `/api/items/${orgLayer}`)).status).toBe(200);
+        expect((await get(guest, `/api/items/${orgLayer}`)).status).toBe(404);
+        expect((await get(guest, `/api/items/${orgLayer}/layers/${state.fx.A.layerId}/features`)).status).toBe(404);
+        expect((await get(guest, `/api/items/${orgLayer}/geojson`)).status).toBe(404);
+        if (orgMap) {
+          expect((await get(viewer, `/api/items/${orgMap}/web-map.json`)).status).toBe(200);
+          expect((await get(guest, `/api/items/${orgMap}/web-map.json`)).status).toBe(404);
+        }
+      });
+
+      it('cannot reach a private item, and cannot write to one shared with the organization', async () => {
+        const priv = state.fx.A.items['data_layer:private']!;
+        expect((await get(guest, `/api/items/${priv}`)).status).toBe(404);
+        const orgLayer = state.fx.A.items['data_layer:org']!;
+        const write = await api(
+          state.app.baseUrl, guest, 'POST', `/api/items/${orgLayer}/layers/${state.fx.A.layerId}/features`,
+          { features: [] }, at(),
+        );
+        expect([403, 404]).toContain(write.status);
+      });
+
+      it('reads a public item, and an item shared with the guest', async () => {
+        expect((await get(guest, `/api/items/${state.fx.A.items['data_layer:public']!}`)).status).toBe(200);
+        const priv = state.fx.A.items['data_layer:private']!;
+        await state.pool.query(
+          `INSERT INTO item_share (item_id, principal_type, principal_id, permission) VALUES ($1, 'user', $2, 'view')`,
+          [priv, guest.rowId],
+        );
+        try {
+          // A fresh request: the person's cached view may hold for a moment.
+          const shared = await get(guest, `/api/items/${priv}`);
+          expect(shared.status).toBe(200);
+          const home = await get(guest, '/api/items/shared-with-me');
+          expect(home.status).toBe(200);
+          const ids = (home.body as Array<{ id: string }>).map((i) => i.id);
+          expect(ids).toEqual([priv]);
+          const perms = await get(guest, `/api/items/${priv}/permissions`);
+          expect(perms.status).toBe(200);
+          expect(perms.body).toMatchObject({ canRead: true, canEdit: false, canAdmin: false });
+          const batch = await get(guest, `/api/items/permissions?ids=${priv},${state.fx.A.items['data_layer:org']!}`);
+          expect(Object.keys(batch.body as object)).toEqual([priv]);
+        } finally {
+          await state.pool.query(`DELETE FROM item_share WHERE item_id = $1 AND principal_id = $2`, [priv, guest.rowId]);
+        }
+      });
+
+      it('may ask to upload an attachment, and nothing else', async () => {
+        const presign = (kind: string) =>
+          api(state.app.baseUrl, guest, 'POST', '/api/storage/presign-upload',
+            { kind, contentType: 'image/png', sizeBytes: 1000 }, at());
+        expect((await presign('feature-attachment')).status).toBe(201);
+        for (const kind of ['item-file', 'item-thumb', 'user-avatar', 'org-hero', 'item-tile-layer', 'item-point-cloud', 'group-thumb']) {
+          expect((await presign(kind)).status).toBe(404);
+        }
+      });
+
+      it('gets 404 on routes that are not marked for guests, and sees no lists', async () => {
+        for (const path of ['/api/items', '/api/groups', '/api/admin/users', '/api/users', '/api/users/me/api-keys']) {
+          const r = await get(guest, path);
+          expect([404]).toContain(r.status);
+        }
       });
     });
 

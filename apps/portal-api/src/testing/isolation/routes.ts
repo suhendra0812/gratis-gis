@@ -81,7 +81,9 @@ export type RouteEntry = {
   /** Extra request headers. */
   headers?: Record<string, string>;
   /** Overrides that apply in single mode only (where the rules differ by design). */
-  single?: Partial<Omit<RouteEntry, 'single'>>;
+  single?: Partial<Omit<RouteEntry, 'single' | 'hosts'>>;
+  /** Overrides that apply when organizations are routed by address. */
+  hosts?: Partial<Omit<RouteEntry, 'single' | 'hosts'>>;
 };
 
 type Opts = Omit<RouteEntry, 'cls' | 'check'>;
@@ -127,6 +129,7 @@ export const ROUTES: Record<string, RouteEntry> = {
   'POST /api/operator/v1/orgs': skip('no-tenant-data', 'operator credential, not an org session; see src/operator/operator.pg.spec.ts'),
   'PATCH /api/operator/v1/orgs/:id': skip('no-tenant-data', 'operator credential, not an org session; see src/operator/operator.pg.spec.ts'),
   'POST /api/operator/v1/orgs/:id/owner-invite': skip('no-tenant-data', 'operator credential, not an org session; see src/operator/operator.pg.spec.ts'),
+  'POST /api/operator/v1/logins/deactivate': skip('no-tenant-data', 'operator credential, not an org session; see src/operator/operator.pg.spec.ts'),
   'DELETE /api/operator/v1/orgs/:id': skip('no-tenant-data', 'operator credential, not an org session; see src/operator/operator.pg.spec.ts'),
   'POST /api/operator/v1/hosts/reconcile': skip('no-tenant-data', 'operator credential, not an org session; see src/operator/operator.pg.spec.ts'),
   // ---------------------------------------------------------------- health, info
@@ -362,6 +365,10 @@ export const ROUTES: Record<string, RouteEntry> = {
   'GET /api/admin/users/imported': list(),
   'POST /api/admin/users/imported/invite': own({
     body: () => ({ ids: [] }),
+    hosts: {
+      expect: [404],
+      reason: 'with organizations on their own addresses people join by invitation (/api/admin/org-invites); this route made Keycloak accounts and is off',
+    },
   }),
   'POST /api/admin/users/imported/:id/invite': write({
     params: { id: 'user:viewer' },
@@ -384,12 +391,22 @@ export const ROUTES: Record<string, RouteEntry> = {
       email: 'iso-b-invited@example.test',
       sendSetupEmail: false,
     }),
+    hosts: {
+      expect: [400],
+      reason: 'with organizations on their own addresses people join by invitation (/api/admin/org-invites); this route made Keycloak accounts and is refused',
+    },
   }),
   'POST /api/admin/users/:id/capabilities': write({
     params: { id: 'user:viewer' },
     body: () => ({ capability: 'can_publish_items', enabled: true }),
   }),
-  'POST /api/admin/users/:id/reset-password': write({ params: { id: 'user:viewer' } }),
+  'POST /api/admin/users/:id/reset-password': write({
+    params: { id: 'user:viewer' },
+    hosts: {
+      control: [403],
+      reason: "with organizations on their own addresses a password belongs to the person's login: refused (403) for a member of the caller's org, 404 for anyone else",
+    },
+  }),
 
   // ---------------------------------------------------------------- AI
   'POST /api/ai/build': skip('org-private', 'needs a configured AI provider (outside call)'),
@@ -573,6 +590,7 @@ export const ROUTES: Record<string, RouteEntry> = {
 
   // ---------------------------------------------------------------- items
   'GET /api/items': list(),
+  'GET /api/items/shared-with-me': list(),
   'GET /api/items/trash': list(),
   'GET /api/items/permissions': list({ query: { ids: 'data_layer:private' } }),
   'GET /api/items/principal-access': list({
@@ -1049,6 +1067,7 @@ export const ROUTES: Record<string, RouteEntry> = {
   'POST /api/admin/org-invites': skip('org-private', 'needs a mail server; see org-invite.service.spec.ts'),
   'DELETE /api/admin/org-invites/:id': write({ params: { id: '=00000000-0000-4000-8000-000000000001' } }),
   'POST /api/org-invites/accept': skip('no-tenant-data', 'answers only at the invited org address, one refusal for every bad case; see isolation.hosts.pg.spec.ts'),
+  'GET /api/org-memberships': skip('no-tenant-data', "answers for the verified token subject only, with slug and name of each of the login's own organizations, at the shared address or any org address; see isolation.hosts.pg.spec.ts"),
   'POST /api/public/org-finder': skip('no-tenant-data', 'answers only on the shared address app.<base>, with one reply whether or not the email matches; see src/org-finder/org-finder.spec.ts'),
   'GET /api/public/landing': pubList(),
   'GET /api/public/catalog.json': pubList(),

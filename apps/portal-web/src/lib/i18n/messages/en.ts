@@ -180,6 +180,12 @@ export const en = {
       support: { title: 'Support bundle', desc: 'A file of versions and counts to share when asking for help. Secrets are removed.' },
     },
   },
+  sharedWithMe: {
+    nav: 'Shared with me',
+    title: 'Shared with me',
+    emptyTitle: 'Nothing is shared with you yet',
+    emptyBody: 'When someone shares a map, layer or app with you, it shows up here.',
+  },
   nav: {
     items: 'Items',
     home: 'Home',
@@ -2919,7 +2925,17 @@ export const en = {
     structureIntro:
       'Edit layers, fields, domains and constraints here. Saving stores the schema and starts a file import you just added. Browsing rows stays on the Data tab.',
     renameNote:
-      "Saving renames {names}. The values move to the new name. Maps, popups, filters and forms that mention the old name need to be updated.",
+      "Saving renames {names}. The values move to the new name, and the maps, forms, editors, apps and geocoders that use the old name are updated to follow. Close other open editors of those first, or a later save from them can put the old name back.",
+    renameDone:
+      "Also updated {list}.",
+    renameSkipped:
+      "Could not update {list}. Open them and change the old name by hand.",
+    renameReview:
+      "May still use the old name: {list}. Check them (a short name such as \"id\" can match something unrelated).",
+    renameHidden:
+      "Other items you cannot see also use this layer ({n}). Ask their owners to update them.",
+    renameFailed:
+      "The values moved, but the other items that use this field could not be checked. Look through your maps, forms and apps for the old name by hand.",
     pendingImportNote:
       'Save schema to load the features from the file you added. Until that finishes, the layer has no rows.',
     dataTitle: 'Layer data',
@@ -4562,16 +4578,47 @@ export const en = {
     wrongHostRestart:
       'Keep the existing volumes. The next start updates Keycloak. For Tailscale HTTPS, use the MagicDNS name with https:// and Tailscale Serve. A tailnet IP keeps http:// and the port.',
   },
+  /** Inviting people by e-mail, and accepting an invitation. */
+  orgInvites: {
+    title: 'Invite people to this organization',
+    body: 'They get an e-mail with a link. They sign in with that address and join as the role you pick. The link works for 14 days.',
+    email: 'E-mail address',
+    role: 'Role',
+    roleViewer: 'Viewer',
+    roleContributor: 'Contributor',
+    roleAdmin: 'Admin',
+    roleGuest: 'Guest (sees only what is shared with them)',
+    guestUnavailable: 'Guests are not available on this install yet.',
+    guestLimit: 'This organization has reached its limit of guests.',
+    send: 'Send invitation',
+    sending: 'Sending...',
+    sent: 'Invitation sent, unless that person is already a member.',
+    failed: 'The invitation did not go through. Check that e-mail is set up, then try again.',
+    pendingTitle: 'Waiting to be accepted',
+    pendingExpires: 'Expires {date}',
+    revoke: 'Revoke',
+    revokeFailed: 'The invitation could not be revoked. Try again.',
+    acceptTitleGeneric: 'Join this organization',
+    acceptBody: 'You were invited to join this organization. Accepting adds your account to it. Sign in with the e-mail address the invitation was sent to.',
+    acceptButton: 'Accept invitation',
+    acceptWorking: 'Joining...',
+    acceptDone: 'You have joined. Taking you there...',
+    acceptInvalid: 'This invitation is not valid. It may have expired or been used, or it was sent to a different e-mail address. Ask the person who invited you to send a new one.',
+    acceptError: 'Something went wrong. Try again in a moment.',
+    acceptNoToken: 'This link is missing its invitation code. Open the link from the e-mail again.',
+  },
   /** Addresses that belong to one organization each. */
   orgAddress: {
+    switchTitle: 'Your organizations',
     mismatchTitle:
-      'You are signed in to a different organization',
+      'You are not a member of this organization',
     mismatchBody:
       'This address belongs to another organization than your account. Your account is in {org}.',
     mismatchBodyGeneric:
       'This address belongs to another organization than your account.',
     mismatchGo:
       'Go to your organization',
+    mismatchVisitor: 'View as a visitor',
     mismatchSignOut:
       'Sign out',
     notFoundTitle:
@@ -4588,6 +4635,9 @@ export const en = {
       'Send the link',
     findDone:
       'If that address belongs to an account, a message is on its way.',
+    mismatchPick: 'Your account belongs to these organizations. Open one:',
+    mismatchNone: 'Your account is not a member of any organization yet. Ask an admin of the organization to invite you, then open the link in the invitation.',
+    findSignIn: 'Already have an account? Sign in',
   },
   /** Admin → Sign-in (#162). */
   adminSecurity: {
