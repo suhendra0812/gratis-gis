@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 'use client';
 
+import { fromLocalInputValue, toLocalInputValue } from '@/lib/local-datetime';
 import {
   createContext,
   Fragment,
@@ -15,8 +16,10 @@ import {
   isInsecureGeolocationMessage,
 } from '@/lib/geolocation-context';
 import { useT } from '@/lib/i18n/locale-context';
+import { photoForUpload } from '@/lib/photo-format';
 import {
   Camera,
+  Image as ImageIcon,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -34,6 +37,7 @@ import {
 import {
   applyCalculations,
   applyDefaults,
+  evaluateFormState,
   isReadOnly,
   isRequired,
   isVisible,
@@ -175,6 +179,17 @@ export function FormRuntime({
 
   const pages = useMemo(() => splitIntoPages(form), [form]);
   const currentPage = pages[pageIndex] ?? pages[0]!;
+
+  // Visible and required per question path, computed once with the
+  // answers of hidden questions ignored (#1002), so what the form
+  // shows is what validate() and pruneHidden() act on.
+  const stateByPath = useMemo(
+    () =>
+      new Map(
+        evaluateFormState(form, response).questions.map((s) => [s.path, s] as const),
+      ),
+    [form, response],
+  );
 
   const errorByQuestion = useMemo(() => {
     const m = new Map<string, string>();
@@ -332,13 +347,15 @@ export function FormRuntime({
             author's side-by-side layout shows up everywhere, not
             just at the root. Mobile collapses to full-width. */}
         <LocalPreviewsContext.Provider value={previews}>
-          <PackedRows
-            questions={currentPage.questions}
-            response={response}
-            errorByQuestion={errorByQuestion}
-            readOnly={readOnly}
-            onSet={setValue}
-          />
+          <FormStateContext.Provider value={stateByPath}>
+            <PackedRows
+              questions={currentPage.questions}
+              response={response}
+              errorByQuestion={errorByQuestion}
+              readOnly={readOnly}
+              onSet={setValue}
+            />
+          </FormStateContext.Provider>
         </LocalPreviewsContext.Provider>
 
         {submitError ? (
@@ -418,6 +435,12 @@ export function FormRuntime({
  */
 const FieldPathContext = createContext('');
 
+/** Per-path visible and required, from evaluateFormState. */
+const FormStateContext = createContext<Map<
+  string,
+  { visible: boolean; required: boolean }
+> | null>(null);
+
 /** The runtime's local previews; a fallback instance outside one. */
 const LocalPreviewsContext = createContext<LocalPreviews>(new LocalPreviews());
 
@@ -457,7 +480,8 @@ function QuestionField({
 }) {
   const t = useT();
   const path = useContext(FieldPathContext);
-  if (!isVisible(q, response)) return null;
+  const state = useContext(FormStateContext)?.get(path + q.id);
+  if (!(state ? state.visible : isVisible(q, response))) return null;
 
   if (q.type === 'page') return null;
   if (q.type === 'hidden') return null;
@@ -489,7 +513,7 @@ function QuestionField({
   }
 
   const value = response[q.id];
-  const required = isRequired(q, response);
+  const required = state ? state.required : isRequired(q, response);
   const fieldId = path + q.id;
   const requiredMark = required ? (
     <span className="ml-0.5 text-danger" aria-hidden>
@@ -553,6 +577,7 @@ function QuestionField({
 function GroupField({
   q,
   response,
+  error,
   readOnly,
   onChange,
   setValue,
@@ -634,7 +659,10 @@ function GroupField({
   }
   if (keys.length > instances.length) keys.length = instances.length;
   return (
-    <fieldset className="rounded-md border border-border bg-surface-2/30 p-3">
+    <fieldset
+      className="rounded-md border border-border bg-surface-2/30 p-3"
+      data-question-id={`${path}${q.id}`}
+    >
       <legend className="px-2 text-sm font-medium text-ink-0">{q.label}</legend>
       <div className="space-y-3">
         {instances.map((inst, idx) => {
@@ -694,6 +722,11 @@ function GroupField({
             <Plus className="h-4 w-4" />
             {q.repeat.addLabel ?? `Add another ${q.label}`}
           </button>
+        ) : null}
+        {error ? (
+          <p role="alert" className="text-sm text-danger">
+            {error}
+          </p>
         ) : null}
       </div>
     </fieldset>
@@ -1128,9 +1161,9 @@ function Input({
         <input
           id={fid}
           type="datetime-local"
-          value={(value as string) ?? ''}
+          value={toLocalInputValue(value)}
           disabled={readOnly}
-          onChange={(e) => onChange(e.target.value || null)}
+          onChange={(e) => onChange(fromLocalInputValue(e.target.value))}
           className={baseClass}
         />
       );
@@ -1450,6 +1483,16 @@ function normalizePhotoValue(value: unknown): PhotoEntry[] {
 }
 
 
+/**
+ * How a photo question can be filled: straight from the camera, or from
+ * the phone's photo library. Two inputs because one `capture` input
+ * hides the library on iOS Safari and Android Chrome.
+ */
+const PHOTO_SOURCES = [
+  { id: 'camera', capture: true, Icon: Camera, labelKey: 'formRuntime.photo' },
+  { id: 'library', capture: false, Icon: ImageIcon, labelKey: 'formRuntime.photoFromLibrary' },
+] as const;
+
 function PhotoInput({
   q,
   value,
@@ -1467,6 +1510,61 @@ function PhotoInput({
   const max = q.maxCount ?? 1;
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const pickFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const picked = e.target.files?.[0];
+    if (!picked) return;
+    // Reset the input so re-selecting the same file fires
+    // change again. Without this, picking-then-removing-
+    // then-re-picking the same photo silently no-ops.
+    e.target.value = '';
+    setBusy(true);
+    setErr(null);
+    try {
+      // HEIC from the library becomes JPEG: most browsers can't show HEIC.
+      let file: File;
+      try {
+        file = await photoForUpload(picked);
+      } catch {
+        setErr(t('formRuntime.photoFormatError'));
+        return;
+      }
+      // Too large to ever upload: refuse it here rather than
+      // keep it inline for a drain that can never send it.
+      const tooBig = attachmentSizeProblem(file.size, q.maxBytes);
+      if (tooBig) {
+        setErr(tooBig);
+        return;
+      }
+      // Online path: upload directly to MinIO so the
+      // submission JSON stays small. Falls through to the
+      // pending-dataUrl path when the failure may pass (no
+      // network, 5xx, MinIO down): the queue drain retries.
+      if (typeof navigator !== 'undefined' && navigator.onLine) {
+        try {
+          const uploaded = await uploadFormAttachment(file);
+          previews.remember(uploaded.key, file);
+          onChange((prev: unknown) => [...normalizePhotoValue(prev), uploaded]);
+          return;
+        } catch (upErr) {
+          setErr(presignErrorText(upErr, t, t('formRuntime.uploadFailedOffline')));
+          // Refused for good: keeping it would fail again.
+          if (!isRetryableUploadError(upErr)) return;
+        }
+      }
+      const dataUrl = await fileToDataUrl(file);
+      onChange((prev: unknown) => [
+        ...normalizePhotoValue(prev),
+        {
+          name: file.name || 'photo',
+          mimeType: file.type || 'image/jpeg',
+          sizeBytes: file.size,
+          dataUrl,
+        },
+      ]);
+    } finally {
+      setBusy(false);
+    }
+  };
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap gap-2">
@@ -1489,70 +1587,32 @@ function PhotoInput({
             ) : null}
           </div>
         ))}
-        {!readOnly && photos.length < max ? (
-          <label
-            className={`flex h-20 w-20 cursor-pointer flex-col items-center justify-center gap-1 rounded-md border border-dashed border-border bg-surface-1 text-xs text-muted hover:bg-surface-2 ${
-              busy ? 'opacity-60' : ''
-            }`}
-          >
-            <Camera className="h-5 w-5" />
-            {busy ? t('formRuntime.saving') : t('formRuntime.photo')}
-            <input
-              type="file"
-              accept="image/*"
-              capture="environment"
-              className="hidden"
-              disabled={busy}
-              onChange={async (e) => {
-                const file = e.target.files?.[0];
-                if (!file) return;
-                // Reset the input so re-selecting the same file fires
-                // change again. Without this, picking-then-removing-
-                // then-re-picking the same photo silently no-ops.
-                e.target.value = '';
-                // Too large to ever upload: refuse it here rather than
-                // keep it inline for a drain that can never send it.
-                const tooBig = attachmentSizeProblem(file.size, q.maxBytes);
-                if (tooBig) {
-                  setErr(tooBig);
-                  return;
-                }
-                setBusy(true);
-                setErr(null);
-                try {
-                  // Online path: upload directly to MinIO so the
-                  // submission JSON stays small. Falls through to the
-                  // pending-dataUrl path when the failure may pass (no
-                  // network, 5xx, MinIO down): the queue drain retries.
-                  if (typeof navigator !== 'undefined' && navigator.onLine) {
-                    try {
-                      const uploaded = await uploadFormAttachment(file);
-                      previews.remember(uploaded.key, file);
-                      onChange((prev: unknown) => [...normalizePhotoValue(prev), uploaded]);
-                      return;
-                    } catch (upErr) {
-                      setErr(presignErrorText(upErr, t, t('formRuntime.uploadFailedOffline')));
-                      // Refused for good: keeping it would fail again.
-                      if (!isRetryableUploadError(upErr)) return;
-                    }
-                  }
-                  const dataUrl = await fileToDataUrl(file);
-                  onChange((prev: unknown) => [
-                    ...normalizePhotoValue(prev),
-                    {
-                      name: file.name || 'photo',
-                      mimeType: file.type || 'image/jpeg',
-                      sizeBytes: file.size,
-                      dataUrl,
-                    },
-                  ]);
-                } finally {
-                  setBusy(false);
-                }
-              }}
-            />
-          </label>
-        ) : null}
+        {!readOnly && photos.length < max
+          ? PHOTO_SOURCES.map((source) => (
+              <label
+                key={source.id}
+                className={`flex h-20 w-20 cursor-pointer flex-col items-center justify-center gap-1 rounded-md border border-dashed border-border bg-surface-1 text-center text-xs text-muted hover:bg-surface-2 ${
+                  busy ? 'opacity-60' : ''
+                }`}
+              >
+                <source.Icon className="h-5 w-5" />
+                {busy ? t('formRuntime.saving') : t(source.labelKey)}
+                {/* The camera button asks the phone for the rear camera
+                    directly. The library button must NOT carry `capture`:
+                    with it, iOS Safari and Android Chrome open only the
+                    camera and the person cannot pick an existing photo. */}
+                <input
+                  type="file"
+                  accept="image/*"
+                  capture={source.capture ? 'environment' : undefined}
+                  className="hidden"
+                  disabled={busy}
+                  data-photo-source={source.id}
+                  onChange={pickFile}
+                />
+              </label>
+            ))
+          : null}
       </div>
       {err ? (
         <p className="text-2xs text-warn">{err}</p>

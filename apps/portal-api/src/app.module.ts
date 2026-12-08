@@ -60,8 +60,11 @@ import { ScriptScheduleModule } from './scripts/script-schedule.module.js';
 import { LeaderElectionModule } from './cron/leader-election.module.js';
 import { MetricsModule } from './metrics/metrics.module.js';
 import { OperatorModule } from './operator/operator.module.js';
+import { GuestGuard } from './auth/guest.guard.js';
 import { JwtAuthGuard } from './auth/jwt-auth.guard.js';
 import { OrgFinderModule } from './org-finder/org-finder.module.js';
+import { OrgInviteModule } from './org-invite/org-invite.module.js';
+import { OrgMembershipsModule } from './org-memberships/org-memberships.module.js';
 import { HostContextMiddleware, HostOrgResolver } from './common/host-context.middleware.js';
 import { TenantContextInterceptor } from './common/tenant-context.interceptor.js';
 import { PrivateCacheInterceptor } from './common/private-cache.interceptor.js';
@@ -143,6 +146,8 @@ import { AddressThrottlerGuard, OrgThrottlerGuard } from './common/tenant-thrott
     OperatorModule,
     // "Find my organization" on the shared address (multi mode only).
     OrgFinderModule,
+    OrgInviteModule,
+    OrgMembershipsModule,
   ],
   controllers: [HealthController, PortalInfoController],
   providers: [
@@ -156,6 +161,8 @@ import { AddressThrottlerGuard, OrgThrottlerGuard } from './common/tenant-thrott
     { provide: APP_GUARD, useClass: AddressThrottlerGuard },
     // Global auth guard; opt out per-route with @Public()
     { provide: APP_GUARD, useClass: JwtAuthGuard },
+    // A guest reaches only routes marked @GuestAllowed(); see auth/guest.guard.ts.
+    { provide: APP_GUARD, useClass: GuestGuard },
     // Per person and per organization limits, after sign-in. Only on
     // an install that serves many organizations; skipped otherwise.
     { provide: APP_GUARD, useClass: OrgThrottlerGuard },

@@ -16,7 +16,9 @@ import {
   removeWidgetDeep,
 } from '@/lib/custom-app-tree';
 import {
+  createContext,
   useCallback,
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -904,10 +906,8 @@ export function CustomAppDetail({
         // Select / BasemapGallery dropped alongside it). When there
         // are zero or multiple Map widgets we leave mapWidgetId
         // unset; the user picks via the properties panel.
-        const onlyMap =
-          page.widgets.filter((w) => w.kind === 'map').length === 1
-            ? page.widgets.find((w) => w.kind === 'map')
-            : null;
+        const pageMaps = allWidgetsDeep(page.widgets).filter((w) => w.kind === 'map');
+        const onlyMap = pageMaps.length === 1 ? pageMaps[0] : null;
         const widgetWithBinding =
           onlyMap && WIDGETS_BIND_MAP_ID.has(widget.kind)
             ? autoBindMapWidgetId(widget, onlyMap.id)
@@ -3329,6 +3329,10 @@ function WidgetCard({
   const Icon = tile?.Icon ?? Square;
   const label = tile?.label ?? widget.kind;
   const summary = summarizeWidget(widget);
+  // The author's own name for the widget, when it has one, so a canvas
+  // with several charts or indicators tells them apart without a click.
+  const rawTitle = (widget.config as { title?: unknown }).title;
+  const titleText = typeof rawTitle === 'string' ? rawTitle.trim() : '';
   // #22 WYSIWYG: containers render the actual runtime themed-
   // container component inside the card so the designer matches
   // what the live app will look like.  We branch out before the
@@ -3519,13 +3523,22 @@ function WidgetCard({
               the whole card surface grabbable for the move
               gesture. */}
           <div
-            className={`pointer-events-none absolute left-1 top-1 z-20 flex max-w-[calc(100%-0.5rem)] items-center gap-1.5 rounded border border-border bg-surface-1/95 px-2 py-0.5 text-2xs shadow-xs transition-opacity ${
-              selected ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+            className={`pointer-events-none absolute left-1 top-1 z-20 flex max-w-[calc(100%-0.5rem)] items-center gap-1.5 rounded border px-2 py-0.5 text-2xs shadow-xs transition-colors ${
+              selected
+                ? 'border-ink-0 bg-surface-1 text-ink-0'
+                : 'border-border bg-surface-1/90 text-muted'
             }`}
           >
             <Icon className="h-3 w-3 shrink-0 text-muted" strokeWidth={1.75} />
-            <span className="font-medium text-ink-0">{label}</span>
-            {summary && (
+            <span className={`shrink-0 ${selected ? 'font-semibold text-ink-0' : 'font-medium'}`}>
+              {label}
+            </span>
+            {titleText && (
+              <span className="truncate" title={titleText}>
+                {titleText}
+              </span>
+            )}
+            {selected && summary && (
               <span className="truncate text-muted" title={summary}>
                 {summary}
               </span>
@@ -3624,6 +3637,7 @@ function WidgetCard({
             sources={sources}
             mapDataByWidget={previewStatesByMapWidget}
             basemaps={previewBasemaps}
+            kindLabel={label}
           />
         </div>
       ) : (
@@ -4778,7 +4792,37 @@ function WidgetProperties({
  * compact. Inputs disabled when canEdit=false (sharee / read-only
  * viewer of the configuration page).
  */
-function WidgetConfigForm({
+function WidgetConfigForm(props: React.ComponentProps<typeof WidgetConfigFormBody>) {
+  // Every map-following picker names its maps from this one list, so a
+  // Legend, Layer list or Search reads "Map 1 · Parcels" instead of a
+  // slice of the widget id. Maps inside tabs and containers count too.
+  const labels = useMemo(() => {
+    const out: Record<string, string> = {};
+    allWidgetsDeep(props.pageWidgets)
+      .filter((w) => w.kind === 'map')
+      .forEach((w, i) => {
+        const own = w.config.kind === 'map' ? w.config.mapId : undefined;
+        const title = own ? props.mapTitlesById[own] : props.appMapTitle;
+        out[w.id] = title ? `Map ${i + 1} · ${title}` : `Map ${i + 1}`;
+      });
+    return out;
+  }, [props.pageWidgets, props.mapTitlesById, props.appMapTitle]);
+  return (
+    <MapWidgetLabelsContext.Provider value={labels}>
+      <WidgetConfigFormBody {...props} />
+    </MapWidgetLabelsContext.Provider>
+  );
+}
+
+const MapWidgetLabelsContext = createContext<Record<string, string>>({});
+
+/** Readable name for a Map widget in a picker. */
+function useMapWidgetLabel(): (m: CustomWidget) => string {
+  const labels = useContext(MapWidgetLabelsContext);
+  return (m) => labels[m.id] ?? `Map ${m.id.slice(2, 10)}`;
+}
+
+function WidgetConfigFormBody({
   widget,
   canEdit,
   pageWidgets,
@@ -4803,7 +4847,8 @@ function WidgetConfigForm({
 }) {
   // List of map widgets on this page, used by every map-following
   // kind below to pick a binding.
-  const mapWidgets = pageWidgets.filter((w) => w.kind === 'map');
+  const mapWidgets = allWidgetsDeep(pageWidgets).filter((w) => w.kind === 'map');
+  const mapLabel = useMapWidgetLabel();
   switch (widget.config.kind) {
     case 'map':
       return (
@@ -4985,7 +5030,7 @@ function WidgetConfigForm({
               <option value="">None</option>
               {mapWidgets.map((m) => (
                 <option key={m.id} value={m.id}>
-                  Map · {m.id.slice(2, 10)}
+                  {mapLabel(m)}
                 </option>
               ))}
             </select>
@@ -8506,6 +8551,7 @@ function MapBindingPicker({
   onChange: (next: string) => void;
   extra?: React.ReactNode;
 }) {
+  const mapLabel = useMapWidgetLabel();
   return (
     <div className="space-y-3">
       <Field
@@ -8527,7 +8573,7 @@ function MapBindingPicker({
           </option>
           {mapWidgets.map((m) => (
             <option key={m.id} value={m.id}>
-              Map · {m.id.slice(2, 10)}
+              {mapLabel(m)}
             </option>
           ))}
         </select>
@@ -9705,6 +9751,7 @@ function FeatureListConfigEditor({
   mapWidgets: CustomWidget[];
   onChangeConfig: (patch: Record<string, unknown>) => void;
 }) {
+  const mapLabel = useMapWidgetLabel();
   const target = appTargets.find((src) =>
     config.sourceId !== undefined
       ? src.id === config.sourceId
@@ -9809,7 +9856,7 @@ function FeatureListConfigEditor({
           <option value="">First map on the page</option>
           {mapWidgets.map((m) => (
             <option key={m.id} value={m.id}>
-              Map · {m.id.slice(2, 10)}
+              {mapLabel(m)}
             </option>
           ))}
         </select>
@@ -10650,7 +10697,9 @@ function stampWidget(kind: CustomWidgetKind, layout: CustomLayout): CustomWidget
         config: {
           kind: 'legend',
           mapWidgetId: '',
-          displayMode: 'tool',
+          // Panel, not tool: a tool-mode legend is just an icon button
+          // that looks like an empty widget until it is clicked (#1191).
+          displayMode: 'panel',
           panelArrangement: defaultPanelArrangement('legend'),
         },
       };

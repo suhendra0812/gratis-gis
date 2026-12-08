@@ -221,3 +221,8 @@ infra/caddy-certs/
 
 # Code-graph tool cache (regenerated).
 graphify-out/
+
+# iOS spike: the engine bundle is copied in by CI (or by hand), never committed
+clients/ios/GratisField/Resources/
+clients/ios/*.xcodeproj/
+e2e/hosts/.run/

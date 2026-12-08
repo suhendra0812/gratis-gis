@@ -14,7 +14,7 @@
 
 // `import type` only, so this cycle back to field-runtime.tsx is
 // erased at compile time and creates no runtime import cycle.
-import type { EditableLayer, RelatedChildLayer } from './field-runtime';
+import type { EditableLayer } from './field-runtime';
 
 /** One feature the collector tapped, as the sheet renders it. */
 export interface FeatureSheetHit {
@@ -54,6 +54,9 @@ export type FeatureSheetState =
       from: 'list' | 'direct';
       listHits: FeatureSheetHit[];
       expanded: boolean;
+      /** The related table a record was just added to from this
+       *  sheet, whose button then reads "Add another". */
+      justAddedLayerKey?: string;
     };
 
 /**
@@ -82,6 +85,10 @@ export type FormModalState =
       featureId: string;
       geometry: GeoJSON.Geometry | null;
       presetAttributes: Record<string, string>;
+      /** Whether the point was placed at the GPS fix or by hand. */
+      placement?: 'gps' | 'hand';
+      /** Set when this is a related record added under a parent. */
+      relatedParent?: RelatedParentContext;
     }
   | {
       layer: EditableLayer;
@@ -89,24 +96,24 @@ export type FormModalState =
       featureId: string;
       properties: Record<string, unknown>;
       geometry: GeoJSON.Geometry | null;
-      /** Open straight into one related record of this feature (a row
-       *  tapped in the feature sheet). Back from it lands on this
-       *  feature's own form, the way the map builder's Edit feature
-       *  panel drills into a related record. */
-      openRelated?: RelatedRecordRef;
+      /** Set when this related record was opened from its parent. */
+      relatedParent?: RelatedParentContext;
+      /** The related table a record was just added to from this form,
+       *  whose button then reads "Add another". */
+      justAddedLayerKey?: string;
     };
 
-/** A related record and the table it lives in. */
-export interface RelatedRecordRef {
-  child: RelatedChildLayer;
-  layer: EditableLayer;
-  row: {
-    id: string;
-    properties: Record<string, unknown>;
-    geometry: GeoJSON.Geometry | null;
-    /** Still in this device's queue, not on the server yet. */
-    _pending?: boolean;
-  };
+/**
+ * Where a related record's form came from. The child form shows "For
+ * SW-03 Outfall" at the top, and Cancel or Submit goes back to the
+ * parent instead of dropping the collector on the bare map.
+ */
+export interface RelatedParentContext {
+  /** The parent's title. */
+  title: string;
+  /** The parent's form to reopen, or null to go back to whatever was
+   *  under this form (the tapped feature sheet). */
+  returnTo: FormModalState;
 }
 
 /**
@@ -118,8 +125,9 @@ export interface RelatedRecordRef {
  * did. Deriving the mode instead makes the exclusivity a property of
  * the type rather than of three conditions agreeing by hand.
  *
- *   - 'collect-point'   a form is open for a point, line or polygon;
- *                       a tap brings the spot under the centre pin
+ *   - 'collect-point'   a point is being collected; a tap moves it
+ *   - 'collect-vertex'  a line/polygon template is armed; a tap adds
+ *                       a vertex to the run in progress
  *   - 'inspect'         nothing is armed; a tap opens the feature
  *                       sheet for whatever is under the finger
  *   - 'inert'           the map ignores taps
@@ -130,6 +138,7 @@ export interface RelatedRecordRef {
  */
 export type MapInteractionMode =
   | 'collect-point'
+  | 'collect-vertex'
   | 'inspect'
   | 'inert';
 
@@ -153,4 +162,3 @@ export type MapInteractionMode =
  * have invented an exclusivity the product does not have.
  */
 export type BottomSheet = 'none' | 'form' | 'picker' | 'feature';
-

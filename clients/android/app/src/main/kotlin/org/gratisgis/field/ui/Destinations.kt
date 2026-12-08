@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package org.gratisgis.field.ui
 
-import androidx.annotation.DrawableRes
-import androidx.annotation.StringRes
 import androidx.navigation3.runtime.NavKey
 import kotlinx.serialization.Serializable
-import org.gratisgis.field.core.design.R as Design
+import org.gratisgis.field.feature.camera.PhotoTarget
 
 /**
  * Every place the app can be, as Navigation 3 back stack keys. [Main]
@@ -18,33 +16,85 @@ import org.gratisgis.field.core.design.R as Design
 @Serializable
 data object Main : NavKey
 
-/** 1f: the form over the map. Built by F1. */
+/** 1c-ish: one collection's page (download, open on the map, drafts). The form is not a destination: it opens over the map. */
 @Serializable
-data object FormDestination : NavKey
+data class CollectionDestination(val collectionId: String, val showDrafts: Boolean = false) : NavKey
 
-/** 1j: the camera. Built by A1. */
+/**
+ * A form-first collection's form, full screen with no map: a new record on a table, or a draft of one
+ * ([draftId]) being resumed. Submitting queues the record like any other; backing out keeps it as a draft.
+ */
 @Serializable
-data object CameraDestination : NavKey
+data class FormEntryDestination(
+  val collectionId: String,
+  val dataLayerId: String,
+  val layerKey: String,
+  val draftId: String? = null,
+  /** A related record added from its parent's details: the parent's global id, which the record's key column is set to. */
+  val parentId: String? = null,
+  /** The parent's title, for the "For …" banner over the form. */
+  val parentTitle: String? = null,
+) : NavKey
+
+/**
+ * 1j: the camera, for one form question of one feature. Built by A1.
+ * The photos come back through the `PhotoResultHolder`, keyed by
+ * [questionKey], not through this key.
+ */
+@Serializable
+data class CameraDestination(
+  val collectionId: String,
+  val dataLayerId: String,
+  val layerKey: String,
+  val globalId: String,
+  val questionKey: String,
+  val stamp: Boolean = false,
+) : NavKey {
+  fun toTarget() = PhotoTarget(collectionId, dataLayerId, layerKey, globalId, questionKey, stamp)
+
+  companion object {
+    fun from(target: PhotoTarget) = CameraDestination(
+      target.collectionId, target.dataLayerId, target.layerKey, target.globalId, target.questionKey, target.stamp,
+    )
+  }
+}
 
 /** 1h: feature details. Built by M3. */
 @Serializable
 data object FeatureDetailsDestination : NavKey
 
-/** 1c: offline areas. Built by O2. */
+/** 1c: one collection's offline areas. Built by O2. */
 @Serializable
-data object OfflineAreasDestination : NavKey
+data class OfflineAreasDestination(val collectionId: String) : NavKey
+
+/** 1k: location and instruments: the external receiver, the track log, recent tracks. Built by G1. */
+@Serializable
+data object LocationInstrumentsDestination : NavKey
 
 /** 1l: account and storage. Built by O2. */
 @Serializable
 data object AccountDestination : NavKey
 
-/** The three bottom tabs (design 1b, 1d, 3a). */
-enum class Tab(
-  @StringRes val label: Int,
-  @DrawableRes val icon: Int,
-  val testTag: String,
-) {
-  Collections(Design.string.screen_collections, Design.drawable.ic_tab_collections, "tab.collections"),
-  Map(Design.string.screen_map, Design.drawable.ic_tab_map, "tab.map"),
-  Outbox(Design.string.screen_outbox, Design.drawable.ic_tab_outbox, "tab.outbox"),
-}
+/** The outbox: what is queued on this device. Opened from the Collections header. */
+@Serializable
+data object OutboxDestination : NavKey
+
+/**
+ * What the home of the app shows: the Collections list, or the map of the
+ * collection that was opened from it. There is no tab bar; the map's back
+ * arrow (and the system Back) return to the list.
+ */
+enum class HomeSurface { Collections, Map }
+
+/** A form-only collection's list of what this phone submitted in the last two weeks, newest first, grouped by day. */
+@Serializable
+data class SubmissionsDestination(val collectionId: String) : NavKey
+
+/** One submitted record of a form-only collection, opened to view (or edit, within the collection's rules). */
+@Serializable
+data class SubmissionDestination(
+  val collectionId: String,
+  val dataLayerId: String,
+  val layerKey: String,
+  val globalId: String,
+) : NavKey

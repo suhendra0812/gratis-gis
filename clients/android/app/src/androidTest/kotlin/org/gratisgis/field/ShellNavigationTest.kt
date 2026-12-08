@@ -5,10 +5,13 @@ import android.content.ComponentName
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
@@ -21,7 +24,7 @@ import org.junit.runner.RunWith
 
 /**
  * The app shell against the fixture portal: sign-in handling, the three
- * tabs and every pushed destination. Each screen is saved as a PNG for
+ * Collections home, the map it opens and every pushed destination. Each screen is saved as a PNG for
  * the CI job to upload.
  */
 @RunWith(AndroidJUnit4::class)
@@ -35,6 +38,7 @@ class ShellNavigationTest {
   @After
   fun tearDown() {
     scenario?.close()
+    ApplicationProvider.getApplicationContext<FieldApplication>().connectivity.setOverride(null)
   }
 
   private fun waitForTag(tag: String, timeoutMs: Long = 20_000) {
@@ -47,50 +51,51 @@ class ShellNavigationTest {
   }
 
   @Test
-  fun signedInShowsTheThreeTabsAndTheFixtureCollection() {
+  fun signedInShowsTheCollectionsHomeAndReachesTheMapAndOutbox() {
     FixtureSession.install(signedIn = true)
+    // A collection that is not on the device is drawn live, which needs a connection.
+    ApplicationProvider.getApplicationContext<FieldApplication>().connectivity.setOverride(true)
     scenario = ActivityScenario.launch(MainActivity::class.java)
 
-    waitForTag("tab.collections")
-    compose.onNodeWithTag("tab.map").assertIsDisplayed()
-    compose.onNodeWithTag("tab.outbox").assertIsDisplayed()
+    waitForTag("collections.list")
+    compose.onNodeWithTag("collections.account").assertIsDisplayed()
+    compose.onNodeWithTag("collections.outbox").assertIsDisplayed()
     compose.waitUntil(20_000) {
       compose.onAllNodesWithText(FixtureSession.portal.collectionTitle).fetchSemanticsNodes().isNotEmpty()
     }
     shot("shell-collections")
 
-    compose.onNodeWithTag("tab.map").performClick()
+    // Nothing is on the device yet; online, the row opens the map straight away, drawn live from the portal.
+    compose.onNodeWithText(FixtureSession.portal.collectionTitle).performClick()
     waitForTag("screen.map")
     shot("shell-map")
 
-    compose.onNodeWithTag("tab.outbox").performClick()
+    compose.onNodeWithTag("map.back").performClick()
+    waitForTag("collections.outbox")
+    compose.onNodeWithTag("collections.outbox").performClick()
     waitForTag("screen.outbox")
     shot("shell-outbox")
   }
 
   @Test
-  fun everyPushedDestinationOpensAndGoesBack() {
+  fun aCollectionIsACardWithAThumbnailStatusDotAndAManageChip() {
     FixtureSession.install(signedIn = true)
+    ApplicationProvider.getApplicationContext<FieldApplication>().connectivity.setOverride(true)
     scenario = ActivityScenario.launch(MainActivity::class.java)
-    waitForTag("tab.map")
-    compose.onNodeWithTag("tab.map").performClick()
-    waitForTag("screen.map")
-
-    val destinations = listOf(
-      "shortcut.form" to "screen.form",
-      "shortcut.camera" to "screen.camera",
-      "shortcut.feature_details" to "screen.feature_details",
-      "shortcut.offline_areas" to "screen.offline_areas",
-      "shortcut.account" to "screen.account",
-    )
-    for ((shortcut, screen) in destinations) {
-      compose.onNodeWithTag(shortcut).performClick()
-      waitForTag(screen)
-      compose.onNodeWithTag(screen).assertIsDisplayed()
-      shot("shell-" + screen.removePrefix("screen."))
-      compose.onNodeWithTag("nav.back").performClick()
-      waitForTag("screen.map")
-    }
+    waitForTag("collections.list")
+    waitForTag("collections.item")
+    // The card reads as one item, so the tile and the dot sit inside its merged node: look at the unmerged tree.
+    compose.waitUntil(20_000) { compose.onAllNodesWithTag("collections.thumb", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+    // Nothing is on the device yet: a grey dot, and a chip as tall as a finger that opens the page.
+    compose.onNodeWithTag("collections.dot.off", useUnmergedTree = true).assertIsDisplayed()
+    // The state is also said in words, so it does not rest on colour.
+    compose.onNodeWithTag("collections.state.off").assertIsDisplayed()
+    val chip = compose.onNodeWithTag("collections.manage").getBoundsInRoot()
+    org.junit.Assert.assertTrue("the chip is at least 36dp tall, was ${chip.bottom - chip.top}", chip.bottom - chip.top >= 36.dp)
+    shot("shell-collection-card")
+    compose.onNodeWithTag("collections.manage").performClick()
+    // The same page the row opens for a collection that is not on the device yet.
+    waitForTag("collection.open_online")
   }
 
   @Test
@@ -113,7 +118,7 @@ class ShellNavigationTest {
 
     // The redirect is exchanged at the fixture token endpoint, the
     // session becomes signed in and the shell appears.
-    waitForTag("tab.collections")
+    waitForTag("collections.list")
     compose.waitUntil(20_000) {
       compose.onAllNodesWithText(FixtureSession.portal.collectionTitle).fetchSemanticsNodes().isNotEmpty()
     }

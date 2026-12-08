@@ -16,6 +16,7 @@ import { Prisma, type AgoExportJob } from '@prisma/client';
 import { AdminAuditService } from '../admin/admin-audit.service.js';
 import type { AuthUser } from '../auth/auth-sync.service.js';
 import { runAsOrg, runAsSystem } from '../common/tenant-context.js';
+import { expectedRedirectOrigin } from '../common/redirect-origin.js';
 import { LeaderElectionService } from '../cron/leader-election.service.js';
 import { DataLayerEngine } from '../engine/data-layer.js';
 import { AgoConnectionsService } from '../import-ago/connections.service.js';
@@ -187,13 +188,16 @@ export class ExportAgoService implements OnApplicationBootstrap, OnModuleDestroy
     }
     const selection = normalizeSelection({ categories: dto.categories as ExportCategory[] }, EXPORT_CATEGORIES);
     if (!isHttps(dto.redirectUri)) throw new BadRequestException('redirectUri must be an https:// URL.');
-    const publicUrl = process.env.PUBLIC_URL;
-    if (publicUrl && new URL(dto.redirectUri).origin !== new URL(publicUrl).origin) {
-      throw new BadRequestException('redirectUri must be on this portal\'s own address.');
-    }
     const conn = await this.connections.getById(user, dto.connectionId);
     const normalized = normalizeAgoUrl(conn.orgUrl);
     if (!normalized) throw new BadRequestException('The saved ArcGIS address is not usable.');
+    const expected = expectedRedirectOrigin();
+    if (expected === null) {
+      throw new BadRequestException('This portal\'s own address is not configured, so the sign-in cannot start.');
+    }
+    if (new URL(dto.redirectUri).origin !== expected) {
+      throw new BadRequestException('redirectUri must be on this portal\'s own address.');
+    }
     const { verifier, challenge } = newPkce();
     const state = sealState({
       orgId: user.orgId,
